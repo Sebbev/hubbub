@@ -5,7 +5,7 @@
 //! the sign-in itself, only whether there is one.
 
 use player_link::session::{Browser, Page};
-use std::path::Path;
+use std::{path::Path, rc::Rc};
 use wry::{
     BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, PermissionResponse, WebView,
     WebViewBuilder,
@@ -21,12 +21,12 @@ pub trait Tell: Fn(Page) + Clone + Send + 'static {}
 impl<T: Fn(Page) + Clone + Send + 'static> Tell for T {}
 
 pub struct WebPage<T> {
-    pub view: WebView,
+    view: Rc<WebView>,
     tell: T,
 }
 
 impl<T: Tell> WebPage<T> {
-    pub fn new(view: WebView, tell: T) -> Self {
+    pub fn new(view: Rc<WebView>, tell: T) -> Self {
         Self { view, tell }
     }
 
@@ -45,7 +45,7 @@ impl<T: Tell> WebPage<T> {
         native.removeFromSuperview();
         let pointer = Retained::as_ptr(&native).cast_mut().cast();
         let pointer = std::ptr::NonNull::new(pointer).expect("references are never null");
-        Ok((Self::new(view, tell), pointer))
+        Ok((Self::new(Rc::new(view), tell), pointer))
     }
 }
 

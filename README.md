@@ -18,6 +18,18 @@ On macOS, build a real app instead. Notifications only work from there:
     ./scripts/bundle-macos.sh
     open target/Hubbub.app
 
+On Windows, install these once in PowerShell, then open a new window. Visual Studio's build
+tools bring the compiler and the Windows SDK:
+
+    winget install Git.Git
+    winget install Rustlang.Rustup
+    winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+
+Then build both programs and start the app:
+
+    cargo build --release -p app -p player
+    .\target\release\hubbub.exe
+
 Reading works without an account. To write or moderate, sign in under Settings, Account.
 Signing in there covers the player too, so Turbo and subscriptions count. The player keeps
 its cookies apart from every browser's.

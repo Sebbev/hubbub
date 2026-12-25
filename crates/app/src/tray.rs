@@ -34,8 +34,10 @@ mod icon {
                 if dot {
                     alpha = 0.;
                 }
-                let shade = if cfg!(windows) { 255 } else { 0 };
-                pixels.extend([shade, shade, shade, (alpha * 255.) as u8]);
+                // macOS colors it to fit the menu bar. The Windows taskbar can be
+                // light or dark, so there it needs a color that shows on both.
+                let [r, g, b] = if cfg!(windows) { [38, 166, 134] } else { [0; 3] };
+                pixels.extend([r, g, b, (alpha * 255.) as u8]);
             }
         }
         Icon::from_rgba(pixels, SIZE, SIZE).expect("a square icon")
@@ -50,8 +52,12 @@ mod icon {
         let menu = Menu::new();
         let line = PredefinedMenuItem::separator();
         menu.append_items(&[&open, &mute, &line, &quit]).ok();
-        let tray = TrayIconBuilder::new()
-            .with_icon_templated(bubble())
+        let tray = TrayIconBuilder::new();
+        #[cfg(target_os = "macos")]
+        let tray = tray.with_icon_templated(bubble());
+        #[cfg(windows)]
+        let tray = tray.with_icon(bubble());
+        let tray = tray
             .with_tooltip(chat_core::APP_NAME)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(cfg!(target_os = "macos"))

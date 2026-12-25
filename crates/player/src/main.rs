@@ -12,7 +12,7 @@ use player_link::{
     FromPlayer, Saved, ToPlayer,
     session::{Host, Page, Session},
 };
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, rc::Rc};
 use tao::{
     dpi::{LogicalPosition, LogicalSize},
     event::{Event, WindowEvent},
@@ -68,25 +68,30 @@ fn main() -> Result<()> {
     })
 }
 
-struct Frame(Window);
+struct Frame {
+    window: Window,
+    view: Rc<WebView>,
+}
 
 impl Host for Frame {
     fn title(&mut self, title: &str) {
-        self.0.set_title(title);
+        self.window.set_title(title);
     }
 
     fn show(&mut self, front: bool) {
-        if !self.0.is_visible() {
-            self.0.set_visible(true);
+        if !self.window.is_visible() {
+            self.window.set_visible(true);
         }
         if front {
-            self.0.set_minimized(false);
-            self.0.set_focus();
+            self.window.set_minimized(false);
+            self.window.set_focus();
+            // Or typing would go to the window around the page.
+            self.view.focus().ok();
         }
     }
 
     fn hide(&mut self) {
-        self.0.set_visible(false);
+        self.window.set_visible(false);
     }
 
     fn tell(&mut self, message: FromPlayer) -> bool {
@@ -94,7 +99,7 @@ impl Host for Frame {
     }
 
     fn window(&self) -> Option<[f64; 4]> {
-        let window = &self.0;
+        let window = &self.window;
         if !window.is_visible() || window.is_minimized() || window.fullscreen().is_some() {
             return None;
         }
@@ -150,10 +155,10 @@ impl Player {
 
         let mut context = WebContext::new(Some(path.with_file_name("profile")));
         let web_view = WebViewBuilder::new_with_web_context(&mut context);
-        let view = build(configure(web_view, &path, tell.clone()), &window)?;
+        let view = Rc::new(build(configure(web_view, &path, tell.clone()), &window)?);
         Ok(Self {
-            session: Session::new(Box::new(WebPage::new(view, tell)), path),
-            frame: Frame(window),
+            session: Session::new(Box::new(WebPage::new(view.clone(), tell)), path),
+            frame: Frame { window, view },
             _context: context,
             _menu: menu,
             on_top,
@@ -176,7 +181,7 @@ impl Player {
             "reload" => self.session.reload(),
             "on_top" => {
                 self.session.saved.keep_on_top = self.on_top.is_checked();
-                self.frame.0.set_always_on_top(self.on_top.is_checked());
+                self.frame.window.set_always_on_top(self.on_top.is_checked());
                 self.session.save(&self.frame);
             }
             "back" => return self.session.back(&mut self.frame),
