@@ -5,7 +5,7 @@ use crate::{
     keys::{SHORTCUTS, current, pretty},
     ui::{self, Look},
 };
-use chat_core::{Command, Settings, auth::REDIRECT_PORT, settings::Animation};
+use chat_core::{Command, Settings, settings::Animation};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
@@ -44,7 +44,6 @@ pub enum SettingsEvent {
 pub struct SettingsView {
     hub: Entity<Hub>,
     section: Section,
-    client_id: Entity<InputState>,
     font: Entity<InputState>,
     keywords: Entity<InputState>,
     quiet_from: Entity<InputState>,
@@ -101,9 +100,6 @@ impl SettingsView {
         };
         let timeouts: Vec<_> =
             s.moderation.timeouts.iter().map(|t| human(*t).replace(' ', "")).collect();
-        let client_id = field(s.client_id, "Paste your client ID", |s, v| {
-            s.client_id = v.trim().into();
-        });
         let font = field(s.appearance.font, "System font", |s, v| {
             s.appearance.font = v.trim().into();
         });
@@ -127,7 +123,6 @@ impl SettingsView {
         Self {
             hub,
             section: Section::Account,
-            client_id,
             font,
             keywords,
             quiet_from,
@@ -196,16 +191,13 @@ impl SettingsView {
     fn account(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = ui::palette(cx);
         let hub = self.hub.read(cx);
-        let ready = !hub.settings.client_id.is_empty();
         let sign_in = |id: &'static str, label: &'static str, moderator: bool| {
             let hub = self.hub.clone();
-            ui::button(id, label, if moderator { Look::Plain } else { Look::Primary }, &p)
-                .when(!ready, |b| b.opacity(0.4))
-                .on_click(move |_, _, cx| {
-                    if ready {
-                        hub.update(cx, |hub, cx| hub.start_sign_in(moderator, cx));
-                    }
-                })
+            ui::button(id, label, if moderator { Look::Plain } else { Look::Primary }, &p).on_click(
+                move |_, _, cx| {
+                    hub.update(cx, |hub, cx| hub.start_sign_in(moderator, cx));
+                },
+            )
         };
         let state =
             match &hub.sign_in {
@@ -269,21 +261,7 @@ impl SettingsView {
                             .child(sign_in("in-mods", "Sign in with mod tools", true)),
                     ),
             };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .child(state)
-            .child(ui::setting(
-                "Twitch client ID",
-                format!(
-                    "From your app at dev.twitch.tv/console. Client type Public, redirect http://localhost:{REDIRECT_PORT}."
-                ),
-                Input::new(&self.client_id).small().w(px(290.)),
-                &p,
-            ))
-            .child(self.player(cx))
-            .into_any_element()
+        div().flex().flex_col().gap(px(14.)).child(state).child(self.player(cx)).into_any_element()
     }
 
     fn player(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

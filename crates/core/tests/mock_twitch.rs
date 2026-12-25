@@ -117,7 +117,7 @@ fn answer(call: &str, body: &str, authorized: bool) -> (u16, Value) {
         return (200, json!({"data": data}));
     }
     if call.starts_with("POST /helix/chat/messages") && body.contains("dropped") {
-        let reason = json!({"message": "Too similar"});
+        let reason = json!({"code": "msg_duplicate", "message": "Too similar"});
         return (200, json!({"data": [{"is_sent": false, "drop_reason": reason}]}));
     }
     (200, json!({"data": [{"is_sent": true}]}))
@@ -172,7 +172,7 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
                 ws.send(Ws::text(":tmi 001 x :Welcome\r\n")).await.unwrap();
             } else if text.starts_with("JOIN") {
                 assert_eq!(text.as_str(), "JOIN #ann");
-                ws.send(Ws::text("@room-id=77 :tmi ROOMSTATE #ann\r\n")).await.unwrap();
+                ws.send(Ws::text("@followers-only=1440;room-id=77 :tmi ROOMSTATE #ann\r\n")).await.unwrap();
                 if n == 0 {
                     let chat = "@id=m1;user-id=9;display-name=Eve :eve!e@e PRIVMSG #ann :hey @me look\r\n\
                                 @id=m2;user-id=9;display-name=Eve :eve!e@e PRIVMSG #ann :spam\r\n\
@@ -205,7 +205,7 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
 
     let home = temp("engine");
     let paths = Paths::under(&home);
-    let mut settings = Settings { client_id: "cid".into(), ..Default::default() };
+    let mut settings = Settings::default();
     settings.notify.keywords = vec!["lookout".into()];
     let ends = Endpoints {
         irc,
@@ -294,7 +294,10 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
             _ => None,
         })
         .await;
-        assert_eq!(failure, "Too similar");
+        assert_eq!(
+            failure,
+            "Too similar (msg_duplicate) Only people who have followed for 1 day can write here."
+        );
 
         let action =
             ModAction::Timeout { user_id: "9".into(), seconds: 600, reason: "spam".into() };
@@ -393,7 +396,6 @@ async fn sign_in_only_accepts_the_answer_to_its_own_request() {
     let base = http_mock(seen.clone()).await;
     let ends = Endpoints { id: format!("{base}/oauth2"), ..Default::default() };
     let http = chat_core::http_client();
-    assert!(SignIn::start(&ends, " ", &["a"], 0).await.is_err(), "needs a client ID");
 
     let sign_in = SignIn::start(&ends, "cid", &["a", "b"], 0).await.unwrap();
     let url = reqwest::Url::parse(&sign_in.url).unwrap();

@@ -14,6 +14,7 @@ pub mod log;
 pub mod logs;
 pub mod mentions;
 pub mod message;
+pub mod rules;
 pub mod settings;
 pub mod sim;
 

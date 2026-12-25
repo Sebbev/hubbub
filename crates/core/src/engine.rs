@@ -3,7 +3,10 @@
 
 use crate::{
     Emote, EmoteIndex, Endpoints, Message, Settings,
-    auth::{Account, CHAT_SCOPES, MOD_SCOPES, REDIRECT_PORT, Session, SignIn, TokenStore, Tokens},
+    auth::{
+        Account, CHAT_SCOPES, CLIENT_ID, MOD_SCOPES, REDIRECT_PORT, Session, SignIn, TokenStore,
+        Tokens,
+    },
     badges::{self, BadgeIndex},
     emotes::{self, Loaded},
     eventsub::{self, ModEvent},
@@ -12,6 +15,7 @@ use crate::{
     irc::{self, IrcEvent, Line},
     logs::LogWriter,
     mentions::Matcher,
+    rules::Rules,
     settings::Paths,
     tokenize,
 };
@@ -175,6 +179,7 @@ struct Channel {
     id: Option<String>,
     emotes: Arc<EmoteIndex>,
     badges: BadgeIndex,
+    rules: Rules,
 }
 
 enum Internal {
@@ -292,10 +297,12 @@ impl State {
                 self.update_matcher();
             }
             Command::Send { channel, text, reply_to } => {
-                let id = self.channels.get(&channel).and_then(|c| c.id.clone());
+                let known = self.channels.get(&channel);
+                let id = known.and_then(|c| c.id.clone());
+                let rules = known.map(|c| c.rules.describe()).unwrap_or_default();
                 self.with_helix(channel, None, move |helix, _| async move {
                     let id = id.ok_or_else(|| anyhow!("Still connecting to this channel"))?;
-                    helix.send_message(&id, &text, reply_to.as_deref()).await?;
+                    helix.send_message(&id, &text, reply_to.as_deref(), &rules).await?;
                     Ok(None)
                 });
             }
@@ -542,6 +549,7 @@ impl State {
             "ROOMSTATE" => {
                 let Some(id) = line.tag("room-id").map(str::to_owned) else { return };
                 let channel = self.channels.get_mut(&name).expect("checked above");
+                channel.rules.update(&line);
                 if channel.id.is_none() {
                     channel.id = Some(id.clone());
                     self.emit(Event::ChannelReady { channel: name.clone(), id: id.clone() });
@@ -580,9 +588,6 @@ impl State {
     }
 
     fn resume_session(&mut self) {
-        if self.settings.client_id.trim().is_empty() {
-            return;
-        }
         if let Some(tokens) = self.store.load() {
             self.resuming = true;
             let open = self.open_session();
@@ -599,7 +604,7 @@ impl State {
     ) -> impl FnOnce(Tokens) -> futures_util::future::BoxFuture<'static, Result<Arc<Session>>> + use<>
     {
         let (http, ends, store) = (self.http.clone(), self.ends.clone(), self.store.clone());
-        let client_id = self.settings.client_id.trim().to_owned();
+        let client_id = CLIENT_ID.to_owned();
         move |tokens| {
             Box::pin(async move {
                 Ok(Arc::new(Session::open(http, ends, client_id, tokens, store).await?))
@@ -613,13 +618,12 @@ impl State {
         let scopes: Vec<_> =
             CHAT_SCOPES.iter().chain(MOD_SCOPES.iter().filter(|_| moderator)).copied().collect();
         let (http, ends) = (self.http.clone(), self.ends.clone());
-        let client_id = self.settings.client_id.clone();
         let (events, tx, open) = (self.events.clone(), self.internal.clone(), self.open_session());
         self.sign_in = Some(tokio::spawn(async move {
             let result = async {
-                let sign_in = SignIn::start(&ends, &client_id, &scopes, REDIRECT_PORT).await?;
+                let sign_in = SignIn::start(&ends, CLIENT_ID, &scopes, REDIRECT_PORT).await?;
                 events.send(Event::OpenBrowser(sign_in.url.clone())).ok();
-                open(sign_in.finish(&http, &ends, &client_id).await?).await
+                open(sign_in.finish(&http, &ends, CLIENT_ID).await?).await
             };
             tx.send(Internal::Session(result.await)).ok();
         }));

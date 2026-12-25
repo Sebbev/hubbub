@@ -11,8 +11,6 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Public identifier of the registered Twitch app. Not a secret.
-    pub client_id: String,
     /// What closing the last window does; `None` until the user has chosen.
     pub keep_running_in_background: Option<bool>,
     pub appearance: Appearance,
@@ -32,7 +30,6 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            client_id: String::new(),
             keep_running_in_background: None,
             appearance: Appearance::default(),
             notify: Notify::default(),

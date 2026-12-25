@@ -18,12 +18,13 @@ On macOS, build a real app instead. Notifications only work from there:
     ./scripts/bundle-macos.sh
     open target/Hubbub.app
 
-Reading works without an account. To write or moderate, register an app at
-<https://dev.twitch.tv/console> (client type **Public**, redirect
-`http://localhost:3000`) and paste its client ID under Settings, Account.
+Reading works without an account. To write or moderate, sign in under Settings, Account.
+Signing in there covers the player too, so Turbo and subscriptions count. The player keeps
+its cookies apart from every browser's.
 
-The player needs no client ID. Sign in to Twitch in its window (Settings, Account) so
-Turbo and subscriptions count. Its cookies are kept apart from every browser's.
+A fork should register its own app at <https://dev.twitch.tv/console> (client type
+**Public**, redirect `http://localhost:3000`) and change `CLIENT_ID` in
+`crates/core/src/auth.rs`.
 
 ## Test
 

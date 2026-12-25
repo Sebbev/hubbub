@@ -13,6 +13,10 @@ use tokio::{
     time::timeout,
 };
 
+/// "Hubbub Chat" at dev.twitch.tv/console, a public client: this names the app to
+/// Twitch and is visible in every sign-in address, so it isn't a secret.
+pub const CLIENT_ID: &str = "8ag8vsnrfq568azok6nnvx8yue7kzr";
+/// Must match the redirect address registered there.
 pub const REDIRECT_PORT: u16 = 3000;
 
 pub const CHAT_SCOPES: &[&str] = &["user:write:chat", "user:read:emotes"];
@@ -116,9 +120,6 @@ impl SignIn {
         scopes: &[&str],
         port: u16,
     ) -> Result<Self> {
-        if client_id.trim().is_empty() {
-            bail!("Add your Twitch client ID in Settings first");
-        }
         // Browsers may resolve "localhost" to either address.
         let mut listeners = Vec::new();
         for host in ["127.0.0.1", "::1"] {
@@ -138,7 +139,7 @@ impl SignIn {
             &format!("{}/authorize", ends.id),
             [
                 ("response_type", "code"),
-                ("client_id", client_id.trim()),
+                ("client_id", client_id),
                 ("redirect_uri", &redirect),
                 ("scope", &scopes.join(" ")),
                 ("state", &state),
@@ -163,7 +164,7 @@ impl SignIn {
             http,
             ends,
             &[
-                ("client_id", client_id.trim()),
+                ("client_id", client_id),
                 ("code", &code),
                 ("code_verifier", &self.verifier),
                 ("grant_type", "authorization_code"),
@@ -319,11 +320,8 @@ async fn refresh(
     client_id: &str,
     token: &str,
 ) -> Result<Tokens> {
-    let form = [
-        ("client_id", client_id.trim()),
-        ("grant_type", "refresh_token"),
-        ("refresh_token", token),
-    ];
+    let form =
+        [("client_id", client_id), ("grant_type", "refresh_token"), ("refresh_token", token)];
     request_tokens(http, ends, &form)
         .await
         .context("Your sign-in has expired. Please sign in again")

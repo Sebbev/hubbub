@@ -81,7 +81,7 @@ impl Helix {
                 .request(method.clone(), format!("{}/{path}", self.base))
                 .query(query)
                 .bearer_auth(&token)
-                .header("Client-Id", self.session.client_id.trim());
+                .header("Client-Id", &self.session.client_id);
             if let Some(body) = &body {
                 request = request.json(body);
             }
@@ -107,11 +107,13 @@ impl Helix {
         bail!("Twitch did not accept the sign-in")
     }
 
+    /// `rules` go with Twitch's answer if it turns the message down.
     pub async fn send_message(
         &self,
         channel_id: &str,
         text: &str,
         reply_to: Option<&str>,
+        rules: &str,
     ) -> Result<()> {
         let mut body = json!({
             "broadcaster_id": channel_id,
@@ -124,10 +126,11 @@ impl Helix {
         let answer = self.call(Method::POST, "chat/messages", &[], Some(body)).await?;
         let result = &answer["data"][0];
         if result["is_sent"] == false {
-            bail!(
-                "{}",
-                result["drop_reason"]["message"].as_str().unwrap_or("Twitch dropped the message")
-            );
+            let reason = &result["drop_reason"];
+            let message = reason["message"].as_str().unwrap_or("Twitch dropped the message");
+            let code = reason["code"].as_str().map(|c| format!("({c})")).unwrap_or_default();
+            let parts = [message, &code, rules];
+            bail!("{}", parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" "));
         }
         Ok(())
     }
