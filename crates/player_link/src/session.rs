@@ -86,6 +86,10 @@ impl Session {
         let effects = match page {
             Page::Loading(url) => {
                 to.title(&self.flow.title(&url));
+                if self.flow.is_signing_in() {
+                    // Twitch goes on to its front page, where a stream starts by itself.
+                    self.next_check = Instant::now() + Duration::from_millis(100);
+                }
                 self.flow.moved_to(&url)
             }
             Page::Loaded => {
@@ -162,6 +166,8 @@ impl Session {
                     // Gives the web view time to write a new sign-in to disk.
                     self.save(host);
                     host.hide();
+                    // Whatever the page is playing would go on without a window.
+                    self.browser.load("about:blank");
                     self.quit_at = Some(Instant::now() + Duration::from_secs(2));
                     self.next_check = Instant::now() + Duration::from_secs(2);
                 }
@@ -180,6 +186,11 @@ impl Session {
         }
         if self.flow.screen == Screen::SigningOut {
             return self.forget(host);
+        }
+        if let Some(at) = self.quit_at {
+            // A page that finished loading late must not put this off.
+            self.next_check = at;
+            return false;
         }
         self.next_check = now + Duration::from_secs(if self.flow.is_signing_in() { 1 } else { 20 });
         self.browser.ask_signed_in();
@@ -290,7 +301,10 @@ mod tests {
         tick(&mut session, &mut host);
         assert!(session.saved.signed_in, "not before it is certain");
         session.page(Page::Empty(true), &mut host);
-        assert_eq!(*log.borrow(), ["about:blank", "forget", "empty?", "forget", "empty?"]);
+        assert_eq!(
+            *log.borrow(),
+            ["about:blank", "forget", "empty?", "forget", "empty?", "about:blank"]
+        );
         assert_eq!(host.told, [FromPlayer::SignedIn { yes: false }]);
         assert!(!session.saved.signed_in);
         // A late answer changes nothing.
@@ -321,6 +335,12 @@ mod tests {
         assert_eq!(log.borrow().last().unwrap(), "signed in?");
         session.page(Page::SignedIn(true), &mut host);
         assert!(!host.visible && session.saved.signed_in);
+        assert_eq!(log.borrow().last().unwrap(), "about:blank", "nothing may keep playing");
+        // Twitch's front page can finish loading after that.
+        session.page(Page::Loaded, &mut host);
+        session.next_check = Instant::now();
+        assert!(!session.tick(&mut host));
+        assert_eq!(Some(session.next_check), session.quit_at, "and still ends on time");
         // Asking for a stream in the last moment keeps it open.
         session.command(ToPlayer::Watch { channel: "a".into() }, &mut host);
         assert!(host.visible && !tick(&mut session, &mut host));
