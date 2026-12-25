@@ -98,6 +98,14 @@ mod icon {
                 } else {
                     mentions.to_string()
                 }));
+                // Windows has no room for text beside the icon.
+                #[cfg(windows)]
+                tray.set_tooltip(Some(match mentions {
+                    0 => chat_core::APP_NAME.to_string(),
+                    1 => format!("{} (1 mention)", chat_core::APP_NAME),
+                    n => format!("{} ({n} mentions)", chat_core::APP_NAME),
+                }))
+                .ok();
             }
             mute.set_checked(hub.read(cx).settings.notify.desktop);
         })

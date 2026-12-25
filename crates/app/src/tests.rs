@@ -710,6 +710,8 @@ impl App<'_> {
     }
 }
 
+/// A test window panics when it is asked to move, so this also shows that
+/// presses on a tab never reach the title bar behind it.
 #[gpui::test]
 fn dragging_a_tab_moves_the_tab(cx: &mut TestAppContext) {
     let mut app = start("drag-tab", &[&["ann"], &["bob"], &["cid"]], cx);
@@ -717,6 +719,34 @@ fn dragging_a_tab_moves_the_tab(cx: &mut TestAppContext) {
     app.drag(first.center(), last.center());
     let names: Vec<_> = app.tabs().into_iter().flatten().flatten().collect();
     assert_eq!(names, ["bob", "cid", "ann"]);
+}
+
+#[gpui::test]
+fn many_tabs_leave_room_to_move_the_window(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..30).map(|i| format!("channel{i}")).collect();
+    let names: Vec<[&str; 1]> = names.iter().map(|n| [n.as_str()]).collect();
+    let tabs: Vec<&[&str]> = names.iter().map(|n| n.as_slice()).collect();
+    let mut app = start("many-tabs", &tabs, cx);
+    app.resize(700., 500.);
+    let bar = app.at("bar").unwrap();
+    assert!(bar.size.width >= px(40.) && bar.size.height > px(30.), "{bar:?}");
+    assert!(bar.right() < px(700.), "{bar:?}");
+}
+
+#[test]
+fn the_title_bar_has_its_pictures() {
+    use gpui::AssetSource;
+    use gpui_component::{IconName, IconNamed};
+    let buttons = [
+        IconName::WindowMinimize,
+        IconName::WindowMaximize,
+        IconName::WindowRestore,
+        IconName::WindowClose,
+    ];
+    for button in buttons {
+        let path = button.path();
+        assert!(Assets.load(&path).unwrap().is_some(), "{path}");
+    }
 }
 
 #[gpui::test]

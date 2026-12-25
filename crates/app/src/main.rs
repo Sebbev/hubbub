@@ -4,6 +4,8 @@ mod card;
 mod complete;
 mod hub;
 mod images;
+#[cfg(windows)]
+mod instance;
 mod keys;
 mod pane;
 mod panels;
@@ -37,6 +39,8 @@ macro_rules! icons {
 const ICONS: &[(&str, &[u8])] = icons!(
     "plus" "x" "settings" "search" "at-sign" "shield" "columns-2" "external-link" "ellipsis"
     "reply" "copy" "user" "bell-off" "undo-2" "circle-x" "circle-alert" "trash" "tv" "rotate-cw"
+    // The title bar asks for these by name, everywhere but on macOS.
+    "window-minimize" "window-maximize" "window-restore" "window-close"
 );
 
 pub struct Assets;
@@ -69,6 +73,8 @@ fn environment() -> (Paths, Endpoints, Arc<dyn TokenStore>) {
 
 fn main() {
     let (paths, ends, store) = environment();
+    #[cfg(windows)]
+    let Some(mut opened_again) = instance::only(&paths.settings) else { return };
     let loaded = Settings::load(&paths.settings);
     let settings = loaded.as_ref().ok().cloned().unwrap_or_default();
     let (engine, mut events) =
@@ -128,6 +134,13 @@ fn main() {
         .detach();
         menus(cx);
         tray::install(cx);
+        #[cfg(windows)]
+        cx.spawn(async move |cx| {
+            while opened_again.recv().await.is_some() {
+                cx.update(windows::open_main);
+            }
+        })
+        .detach();
         windows::open_main(cx);
         windows::sync_popouts(cx);
     });

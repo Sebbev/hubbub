@@ -2,6 +2,7 @@
 name = "chat_core"
 edition.workspace = true
 version.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 anyhow = "1"

@@ -27,6 +27,8 @@ tools bring the compiler and the Windows SDK:
     winget install Rustlang.Rustup
     winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 
+GPUI needs Rust 1.100 or newer; `rustup update` brings an older one up to date.
+
 Then build both programs and start the app:
 
     cargo build --release -p app -p player
@@ -48,6 +50,10 @@ To try writing and moderating without touching Twitch, start a stand-in and poin
 
     cargo run --release -p chat_core --example mock_twitch -- 7788 3
     CHAT_MOCK=7788 CHAT_HOME=/tmp/chat-test cargo run --release -p app
+
+In PowerShell the second line is:
+
+    $env:CHAT_MOCK="7788"; $env:CHAT_HOME="$env:TEMP\chat-test"; .\target\release\hubbub.exe
 
 The app's name and ID are set in `crates/core/src/lib.rs` and `scripts/bundle-macos.sh`.
 

@@ -2,6 +2,7 @@
 name = "player"
 edition.workspace = true
 version.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 anyhow = "1"
@@ -12,6 +13,11 @@ wry = "0.58"
 
 [build-dependencies]
 embed-resource = "3"
+
+# The same versions as wry's.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

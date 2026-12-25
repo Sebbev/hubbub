@@ -3,6 +3,9 @@
 //! can't take the chats down with it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod shortcuts;
+
 use anyhow::{Context, Result};
 use muda::{
     CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu, accelerator::Accelerator,
@@ -156,11 +159,20 @@ impl Player {
         unsafe {
             use tao::platform::windows::WindowExtWindows;
             menu.init_for_hwnd(window.hwnd() as _)?;
+            // The menu took its room from the page, and what is left would be
+            // saved: the window would get smaller every time.
+            let [_, _, width, height] = saved.window.unwrap_or([0., 0., 960., 540.]);
+            window.set_inner_size(LogicalSize::new(width, height));
         }
 
         let mut context = WebContext::new(Some(path.with_file_name("profile")));
         let web_view = WebViewBuilder::new_with_web_context(&mut context);
         let view = Rc::new(build(configure(web_view, &path, tell.clone()), &window)?);
+        #[cfg(windows)]
+        {
+            use tao::platform::windows::WindowExtWindows;
+            shortcuts::pass_on(&view, window.hwnd() as _, menu.haccel())?;
+        }
         Ok(Self {
             session: Session::new(Box::new(WebPage::new(view.clone(), tell)), path),
             frame: Frame { window, view },
@@ -227,8 +239,11 @@ fn menus(keep_on_top: bool) -> Result<(Menu, CheckMenuItem)> {
             "Hubbub Player",
             true,
             &[
+                #[cfg(target_os = "macos")]
                 &PredefinedMenuItem::hide(None),
+                #[cfg(target_os = "macos")]
                 &PredefinedMenuItem::hide_others(None),
+                #[cfg(target_os = "macos")]
                 &line(),
                 &item("quit", "Quit Hubbub Player", "CmdOrCtrl+Q"),
             ],
@@ -269,6 +284,7 @@ fn menus(keep_on_top: bool) -> Result<(Menu, CheckMenuItem)> {
             &[
                 &on_top,
                 &PredefinedMenuItem::minimize(None),
+                #[cfg(target_os = "macos")]
                 &PredefinedMenuItem::fullscreen(None),
                 &line(),
                 &item("quit", "Close", "CmdOrCtrl+W"),

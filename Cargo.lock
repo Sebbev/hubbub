@@ -234,6 +234,7 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tray-icon",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5810,6 +5811,8 @@ dependencies = [
  "objc2-web-kit",
  "player_link",
  "tao",
+ "webview2-com",
+ "windows 0.62.2",
  "wry",
 ]
 

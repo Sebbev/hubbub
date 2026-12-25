@@ -2,6 +2,7 @@
 name = "player_link"
 edition.workspace = true
 version.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

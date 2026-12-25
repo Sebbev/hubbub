@@ -16,9 +16,9 @@ use chat_core::{
 };
 use gpui::{
     AnyElement, App, AppContext, Context, DragMoveEvent, Entity, EntityId, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
-    prelude::FluentBuilder, px, size,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
+    px, size,
 };
 use gpui_component::{
     TitleBar,
@@ -118,12 +118,6 @@ const MIN_STREAM: (Pixels, Pixels) = (px(400.), px(300.));
 const MIN_CHAT: (Pixels, Pixels) = (px(260.), px(180.));
 /// For each of several chats side by side.
 const MIN_COLUMN: Pixels = px(230.);
-
-/// The title bar moves the window with any press that nothing in it claims, and
-/// drops whatever else was being dragged.
-fn claim_press(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
-    window.prevent_default();
-}
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -689,7 +683,6 @@ impl Workspace {
                                 }
                             })),
                     )
-                    .on_mouse_down(MouseButton::Left, claim_press)
                     .on_click(cx.listener(move |this, _, window, cx| this.go_to(ix, window, cx)))
                     .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                     .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(drop))
@@ -704,8 +697,11 @@ impl Workspace {
             let shortcut = SHORTCUTS.iter().find(|s| s.id == id).expect("known shortcut");
             format!("{} ({})", shortcut.label, pretty(current(&hub.settings, shortcut)))
         };
+        // The title bar moves the window with any press that reaches it, and on
+        // Windows the system decides that before the app hears of the press. So
+        // whatever can be clicked in here has to cover the bar, not just handle it.
         let tools = div()
-            .on_mouse_down(MouseButton::Left, claim_press)
+            .occlude()
             .flex()
             .flex_none()
             .items_center()
@@ -743,31 +739,51 @@ impl Workspace {
                 ui::icon_button("settings", "settings", keys("settings"), &p)
                     .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
             );
+        // Out of the flow, or the bar would grow to fit every tab and push the
+        // buttons out of the window.
         TitleBar::new().h(px(40.)).child(
-            div()
-                .flex()
-                .items_center()
-                .size_full()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .id("tabs")
-                        .flex()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .overflow_x_scroll()
-                        .items_center()
-                        .gap(px(3.))
-                        .children(tabs)
-                        .child(
-                            ui::icon_button("add", "plus", keys("new_tab"), &p)
-                                .on_mouse_down(MouseButton::Left, claim_press)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.ask_to_join(Place::Tab, window, cx)
-                                })),
-                        ),
-                )
-                .child(tools),
+            div().relative().size_full().child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id("tabs")
+                                    .occlude()
+                                    .flex()
+                                    .min_w(px(0.))
+                                    .overflow_x_scroll()
+                                    .items_center()
+                                    .gap(px(3.))
+                                    .children(tabs)
+                                    .child(
+                                        ui::icon_button("add", "plus", keys("new_tab"), &p)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.ask_to_join(Place::Tab, window, cx)
+                                            })),
+                                    ),
+                            )
+                            // Always leaves some of the bar to move the window by.
+                            .child(
+                                div()
+                                    .debug_selector(|| "bar".into())
+                                    .flex_1()
+                                    .h_full()
+                                    .min_w(px(40.)),
+                            ),
+                    )
+                    .child(tools),
+            ),
         )
     }
 
