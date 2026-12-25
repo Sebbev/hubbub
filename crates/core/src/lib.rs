@@ -23,10 +23,9 @@ pub use log::MessageLog;
 pub use message::{Message, Token, tokenize};
 pub use settings::Settings;
 
-/// Working title. Change these two to rename the app.
-pub const APP_NAME: &str = "Chat (working title)";
-/// Used for folders and the system password store.
-pub const APP_ID: &str = "chat-working-title";
+pub const APP_NAME: &str = "Hubbub";
+/// Used for folders and the system password store, so changing it loses both.
+pub const APP_ID: &str = "hubbub";
 
 /// Service addresses, replaceable so tests can run against a local mock.
 #[derive(Clone, Debug)]

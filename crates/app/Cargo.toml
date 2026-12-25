@@ -3,6 +3,10 @@ name = "app"
 edition.workspace = true
 version.workspace = true
 
+[[bin]]
+name = "hubbub"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1"
 chat_core = { path = "../core" }

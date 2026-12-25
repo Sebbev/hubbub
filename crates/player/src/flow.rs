@@ -139,7 +139,7 @@ impl Flow {
             (Screen::SignIn | Screen::Approve, _) => {
                 format!("Sign in: {}", host(url).unwrap_or("loading…"))
             }
-            _ => "Player".into(),
+            _ => "Hubbub Player".into(),
         }
     }
 }

@@ -51,7 +51,7 @@ impl Player {
 fn program() -> Result<PathBuf> {
     let folder = std::env::current_exe()?.parent().context("no folder")?.to_owned();
     let name = format!("player{}", std::env::consts::EXE_SUFFIX);
-    let bundled = folder.join("../Helpers/Player.app/Contents/MacOS").join(&name);
+    let bundled = folder.join("../Helpers/Hubbub Player.app/Contents/MacOS").join(&name);
     [bundled, folder.join(name)]
         .into_iter()
         .find(|p| p.is_file())

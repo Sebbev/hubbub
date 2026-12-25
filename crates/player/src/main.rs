@@ -47,7 +47,7 @@ enum Msg {
 
 fn main() -> Result<()> {
     let path = std::env::args_os().nth(1).map(PathBuf::from);
-    let path = path.context("The chat app starts this program")?;
+    let path = path.context("Hubbub starts this program")?;
 
     let events = EventLoopBuilder::<Msg>::with_user_event().build();
     let to_loop = events.create_proxy();
@@ -108,7 +108,7 @@ impl Player {
     ) -> Result<Self> {
         let saved = Saved::load(&path);
         let mut builder = WindowBuilder::new()
-            .with_title("Player")
+            .with_title("Hubbub Player")
             .with_visible(false)
             .with_always_on_top(saved.keep_on_top)
             .with_background_color((0, 0, 0, 255))
@@ -398,13 +398,13 @@ fn menus(keep_on_top: bool) -> Result<(Menu, CheckMenuItem)> {
     let menu = Menu::new();
     menu.append_items(&[
         &Submenu::with_items(
-            "Player",
+            "Hubbub Player",
             true,
             &[
                 &PredefinedMenuItem::hide(None),
                 &PredefinedMenuItem::hide_others(None),
                 &line(),
-                &item("quit", "Quit Player", "CmdOrCtrl+Q"),
+                &item("quit", "Quit Hubbub Player", "CmdOrCtrl+Q"),
             ],
         )?,
         // Without this menu, macOS has no Copy and Paste keys in the page.
