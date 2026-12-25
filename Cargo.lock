@@ -222,6 +222,7 @@ dependencies = [
  "anyhow",
  "chat_core",
  "chrono",
+ "embed-resource",
  "gpui",
  "gpui-component",
  "gpui_platform",
@@ -5801,6 +5802,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
+ "embed-resource",
  "muda",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

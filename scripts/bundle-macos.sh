@@ -7,7 +7,8 @@ cargo build --release -p app
 DONE="target/Hubbub.app"
 APP="target/new/Hubbub.app"
 rm -rf target/new
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp crates/app/assets/logo/hubbub.icns "$APP/Contents/Resources/hubbub.icns"
 cp target/release/hubbub "$APP/Contents/MacOS/hubbub"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -17,6 +18,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleDisplayName</key><string>Hubbub</string>
   <key>CFBundleIdentifier</key><string>local.hubbub</string>
   <key>CFBundleExecutable</key><string>hubbub</string>
+  <key>CFBundleIconFile</key><string>hubbub</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.0.1</string>
   <key>CFBundleVersion</key><string>1</string>

@@ -1,3 +1,5 @@
+<img src="crates/app/assets/logo/hubbub.svg" width="128" alt="">
+
 # Hubbub
 
 A native chat app for Twitch in Rust and [GPUI](https://www.gpui.rs).
@@ -48,3 +50,5 @@ To try writing and moderating without touching Twitch, start a stand-in and poin
     CHAT_MOCK=7788 CHAT_HOME=/tmp/chat-test cargo run --release -p app
 
 The app's name and ID are set in `crates/core/src/lib.rs` and `scripts/bundle-macos.sh`.
+
+The icons come from `scripts/make-icons.py`; run it on a Mac after changing the logo.

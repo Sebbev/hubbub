@@ -143,6 +143,11 @@ impl Player {
                 builder = builder.with_position(LogicalPosition::new(x, y));
             }
         }
+        #[cfg(windows)]
+        let builder = {
+            use tao::{platform::windows::IconExtWindows, window::Icon};
+            builder.with_window_icon(Icon::from_resource(1, None).ok())
+        };
         let window = builder.build(target)?;
         let (menu, on_top) = menus(saved.keep_on_top)?;
         #[cfg(target_os = "macos")]

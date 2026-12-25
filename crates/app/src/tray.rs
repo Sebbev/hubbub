@@ -15,32 +15,17 @@ mod icon {
         Quit,
     }
 
-    /// A filled speech bubble. macOS recolors it to suit the menu bar.
-    fn bubble() -> Icon {
-        const SIZE: u32 = 36;
-        let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                // A rounded box, plus a tail at the bottom left.
-                let (dx, dy) = ((fx - 18.).abs() - 9., (fy - 15.5).abs() - 5.5);
-                let outside = dx.max(0.).hypot(dy.max(0.)) - 6.;
-                let tail = fy > 24. && fy < 33. && fx > 9. && fx - 9. < 33. - fy;
-                let dot = [11., 18., 25.].iter().any(|cx| (fx - cx).hypot(fy - 15.5) < 2.1);
-                let mut alpha = (0.5 - outside).clamp(0., 1.);
-                if tail {
-                    alpha = 1.;
-                }
-                if dot {
-                    alpha = 0.;
-                }
-                // macOS colors it to fit the menu bar. The Windows taskbar can be
-                // light or dark, so there it needs a color that shows on both.
-                let [r, g, b] = if cfg!(windows) { [38, 166, 134] } else { [0; 3] };
-                pixels.extend([r, g, b, (alpha * 255.) as u8]);
-            }
-        }
-        Icon::from_rgba(pixels, SIZE, SIZE).expect("a square icon")
+    /// The logo: in one color for macOS, which fits it to the menu bar, and in
+    /// full for Windows, where the taskbar can be light or dark.
+    fn logo() -> Icon {
+        let png: &[u8] = if cfg!(windows) {
+            include_bytes!("../assets/logo/tray.png")
+        } else {
+            include_bytes!("../assets/logo/menu.png")
+        };
+        let image = image::load_from_memory(png).expect("a working picture").into_rgba8();
+        let (width, height) = image.dimensions();
+        Icon::from_rgba(image.into_raw(), width, height).expect("a square icon")
     }
 
     pub fn install(cx: &mut App) {
@@ -54,9 +39,9 @@ mod icon {
         menu.append_items(&[&open, &mute, &line, &quit]).ok();
         let tray = TrayIconBuilder::new();
         #[cfg(target_os = "macos")]
-        let tray = tray.with_icon_templated(bubble());
+        let tray = tray.with_icon_templated(logo());
         #[cfg(windows)]
-        let tray = tray.with_icon(bubble());
+        let tray = tray.with_icon(logo());
         let tray = tray
             .with_tooltip(chat_core::APP_NAME)
             .with_menu(Box::new(menu))

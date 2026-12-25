@@ -15,7 +15,7 @@ gpui = "0.3"
 gpui-component = "1.1"
 gpui_platform = { version = "0.3", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
 player_link = { path = "../player_link" }
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["sync"] }
 toml = "1"
@@ -26,6 +26,9 @@ tray-icon = "0.29"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 player = { path = "../player" }
+
+[build-dependencies]
+embed-resource = "3"
 
 [dev-dependencies]
 serde_json = "1"

@@ -10,6 +10,9 @@ player_link = { path = "../player_link" }
 tao = "0.38"
 wry = "0.58"
 
+[build-dependencies]
+embed-resource = "3"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
