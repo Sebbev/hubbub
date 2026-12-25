@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Builds target/Hubbub.app. macOS only delivers notifications to apps in a bundle.
-# Signed for this computer only; sharing it needs an Apple Developer ID.
+# Signed for this computer only, unless HUBBUB_SIGN names a Developer ID
+# certificate. To share the app, use dmg-macos.sh.
 set -e
 cd "$(dirname "$0")/.."
 cargo build --release -p app
@@ -28,7 +29,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST
-codesign --force --sign - "$APP"
+if [[ -n "${HUBBUB_SIGN:-}" ]]; then
+  # Apple only approves apps with the hardened runtime and a timestamp.
+  codesign --force --options runtime --timestamp --sign "$HUBBUB_SIGN" "$APP"
+else
+  codesign --force --sign - "$APP"
+fi
 # Swapped in whole, so a copy that is running keeps working until it is quit.
 rm -rf "$DONE"
 mv "$APP" "$DONE"

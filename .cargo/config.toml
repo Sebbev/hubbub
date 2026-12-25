@@ -1,3 +1,7 @@
 [env]
 # Windows: use the crypto library's ready-made assembly, so nobody has to install NASM.
 AWS_LC_SYS_PREBUILT_NASM = "1"
+
+# Windows: Microsoft's C++ runtime goes into the programs, since not every PC has it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

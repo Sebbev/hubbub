@@ -42,6 +42,22 @@ A fork should register its own app at <https://dev.twitch.tv/console> (client ty
 **Public**, redirect `http://localhost:3000`) and change `CLIENT_ID` in
 `crates/core/src/auth.rs`.
 
+## Share
+
+On Windows, this builds `target\HubbubSetup-<version>.exe`, which installs Hubbub for one
+user without asking for an administrator. It isn't signed, so Windows warns about it on other
+computers. It needs Inno Setup:
+
+    winget install JRSoftware.InnoSetup
+    .\scripts\bundle-windows.ps1
+
+On a Mac, this builds `target/Hubbub-<version>.dmg`, signed and approved by Apple. The script
+says what it needs:
+
+    HUBBUB_NOTARY=<profile> ./scripts/dmg-macos.sh
+
+The version is the one in `Cargo.toml`, and for macOS also in `scripts/bundle-macos.sh`.
+
 ## Test
 
     cargo test --workspace
@@ -55,6 +71,7 @@ In PowerShell the second line is:
 
     $env:CHAT_MOCK="7788"; $env:CHAT_HOME="$env:TEMP\chat-test"; .\target\release\hubbub.exe
 
-The app's name and ID are set in `crates/core/src/lib.rs` and `scripts/bundle-macos.sh`.
+The app's name and ID are set in `crates/core/src/lib.rs`, `scripts/bundle-macos.sh` and
+`scripts/hubbub.iss`.
 
 The icons come from `scripts/make-icons.py`; run it on a Mac after changing the logo.
