@@ -19,7 +19,8 @@ pub const CLIENT_ID: &str = "8ag8vsnrfq568azok6nnvx8yue7kzr";
 /// Must match the redirect address registered there.
 pub const REDIRECT_PORT: u16 = 3000;
 
-pub const CHAT_SCOPES: &[&str] = &["user:write:chat", "user:read:emotes"];
+const FOLLOWS: &str = "user:read:follows";
+pub const CHAT_SCOPES: &[&str] = &["user:write:chat", "user:read:emotes", FOLLOWS];
 /// Only asked for when the user turns on mod tools.
 pub const MOD_SCOPES: &[&str] = &[
     "user:read:moderated_channels",
@@ -45,6 +46,11 @@ pub struct Account {
 impl Account {
     pub fn can_moderate(&self) -> bool {
         MOD_SCOPES.iter().all(|s| self.scopes.iter().any(|have| have == s))
+    }
+
+    /// False for those who signed in before Hubbub asked for this.
+    pub fn can_see_followed(&self) -> bool {
+        self.scopes.iter().any(|have| have == FOLLOWS)
     }
 }
 

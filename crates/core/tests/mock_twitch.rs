@@ -5,7 +5,7 @@ use chat_core::{
     auth::{InMemory, Session, SignIn, TokenStore, Tokens},
     badges::Badge,
     eventsub::ModEvent,
-    helix::{Helix, ModAction},
+    helix::{Helix, LiveList, ModAction},
     logs,
     settings::Paths,
 };
@@ -104,6 +104,20 @@ fn answer(call: &str, body: &str, authorized: bool) -> (u16, Value) {
         };
         let version = json!({"id": "12", "title": title, "image_url_2x": "2", "image_url_4x": "4"});
         return (200, json!({"data": [{"set_id": "subscriber", "versions": [version]}]}));
+    }
+    if call.contains("/streams") {
+        let stream = |login: &str| {
+            json!({"user_login": login, "user_name": login.to_uppercase(), "title": "Hi",
+                   "game_name": "Chess", "viewer_count": 12})
+        };
+        return match (call.contains("/followed?user_id=1&"), call.contains("after=more")) {
+            (true, false) => {
+                (200, json!({"data": [stream("ann")], "pagination": {"cursor": "more"}}))
+            }
+            // Someone who moved down the list in the meantime.
+            (true, true) => (200, json!({"data": [stream("ann"), stream("bob")]})),
+            (false, _) => (200, json!({"data": [stream("big")], "pagination": {"cursor": "more"}})),
+        };
     }
     if call.contains("/moderation/channels") {
         return (200, json!({"data": [{"broadcaster_id": "77", "broadcaster_login": "ann"}]}));
@@ -227,6 +241,20 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         .await;
         assert_eq!((account.login.as_str(), account.can_moderate()), ("me", true));
         assert_eq!(store.load().unwrap(), Tokens { access: "good".into(), refresh: "next".into() });
+
+        for (list, expected) in
+            [(LiveList::Followed, vec!["ann", "bob"]), (LiveList::Popular, vec!["big"])]
+        {
+            engine.send(Command::LoadLive(list));
+            let streams = until(&mut rx, |e| match e {
+                Event::Live { list: which, result } if which == list => Some(result.unwrap()),
+                _ => None,
+            })
+            .await;
+            let logins: Vec<_> = streams.iter().map(|s| s.login.as_str()).collect();
+            assert_eq!(logins, expected);
+            assert_eq!((streams[0].game.as_str(), streams[0].viewers), ("Chess", 12));
+        }
 
         // The mod queue: a request from while we were away, and a live hold.
         let (mut held, mut request) = (None, None);

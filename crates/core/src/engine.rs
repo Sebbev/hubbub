@@ -10,7 +10,7 @@ use crate::{
     badges::{self, BadgeIndex},
     emotes::{self, Loaded},
     eventsub::{self, ModEvent},
-    helix::{Helix, ModAction},
+    helix::{Helix, LiveList, ModAction, Stream},
     images::{self, Decoded},
     irc::{self, IrcEvent, Line},
     logs::{self, LogWriter},
@@ -52,6 +52,7 @@ pub enum Command {
     },
     CancelSignIn,
     SignOut,
+    LoadLive(LiveList),
     /// `key` comes back with the result.
     LoadImage {
         key: String,
@@ -119,6 +120,10 @@ pub enum Event {
         reason: Option<String>,
     },
     ModQueue(ModEvent),
+    Live {
+        list: LiveList,
+        result: Result<Vec<Stream>>,
+    },
     Done {
         channel: String,
         action: ModAction,
@@ -328,6 +333,15 @@ impl State {
                 self.sign_in.take().inspect(JoinHandle::abort);
             }
             Command::SignOut => self.sign_out(None),
+            Command::LoadLive(list) => {
+                if let Some(helix) = self.helix.clone() {
+                    let events = self.events.clone();
+                    tokio::spawn(async move {
+                        let result = helix.live(list).await;
+                        events.send(Event::Live { list, result }).ok();
+                    });
+                }
+            }
             Command::LoadImage { key, url, height } => {
                 let (http, dir) = (self.http.clone(), self.paths.images.clone());
                 let (events, slots) = (self.events.clone(), self.image_slots.clone());

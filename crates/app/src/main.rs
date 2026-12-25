@@ -7,6 +7,7 @@ mod images;
 #[cfg(windows)]
 mod instance;
 mod keys;
+mod live;
 mod pane;
 mod panels;
 mod player;
@@ -39,6 +40,7 @@ macro_rules! icons {
 const ICONS: &[(&str, &[u8])] = icons!(
     "plus" "x" "settings" "search" "at-sign" "shield" "columns-2" "external-link" "ellipsis"
     "reply" "copy" "user" "bell-off" "undo-2" "circle-x" "circle-alert" "trash" "tv" "rotate-cw"
+    "radio"
     // The title bar asks for these by name, everywhere but on macOS.
     "window-minimize" "window-maximize" "window-restore" "window-close"
 );
@@ -175,6 +177,7 @@ fn menus(cx: &mut App) {
         Menu::new("Edit").items(edit),
         Menu::new("View").items([
             MenuItem::action("Main Window", keys::OpenMain),
+            MenuItem::action("Live Channels", keys::ShowLive),
             MenuItem::action("Mentions", keys::ShowMentions),
             MenuItem::action("Chat Logs", keys::ShowSearch),
             MenuItem::action("Mod Queue", keys::ShowQueue),

@@ -14,6 +14,7 @@ actions!(
         PreviousTab,
         PopOut,
         WatchStream,
+        ShowLive,
         ShowSearch,
         ShowMentions,
         ShowQueue,
@@ -56,6 +57,7 @@ pub const SHORTCUTS: &[Shortcut] = shortcuts! {
     "previous_tab", "Previous tab", "ctrl-shift-tab", PreviousTab;
     "pop_out", "Move chat to its own window", "secondary-shift-o", PopOut;
     "watch", "Watch stream", "secondary-shift-p", WatchStream;
+    "live", "Live channels", "secondary-shift-l", ShowLive;
     "search", "Search chat logs", "secondary-f", ShowSearch;
     "mentions", "Mentions", "secondary-shift-m", ShowMentions;
     "mod_queue", "Mod queue", "secondary-shift-u", ShowQueue;

@@ -13,7 +13,7 @@ use chat_core::{
     auth::Account,
     badges::BadgeIndex,
     eventsub::{Held, ModEvent},
-    helix::{Channel as TwitchChannel, ModAction, UnbanRequest},
+    helix::{Channel as TwitchChannel, LiveList, ModAction, Stream, UnbanRequest},
     mentions::in_quiet_hours,
     message::User,
     settings::{Appearance, Paths, Workspace},
@@ -171,6 +171,9 @@ pub struct Hub {
     pub moderated: Vec<TwitchChannel>,
     pub queue_problem: Option<String>,
     pub user_emotes: Vec<Arc<Emote>>,
+    /// Who is live, as far as anyone asked.
+    pub live: BTreeMap<LiveList, Vec<Stream>>,
+    pub live_problem: Option<String>,
     undo: Vec<Undo>,
     /// Queue items decided here that Twitch hasn't confirmed yet.
     resolving: Vec<QueueItem>,
@@ -232,6 +235,8 @@ impl Hub {
                 moderated: Vec::new(),
                 queue_problem: None,
                 user_emotes: Vec::new(),
+                live: BTreeMap::new(),
+                live_problem: None,
                 undo: Vec::new(),
                 resolving: Vec::new(),
                 viewers: HashMap::new(),
@@ -619,7 +624,20 @@ impl Hub {
                 self.moderated.clear();
                 self.undo.clear();
                 self.user_emotes.clear();
+                self.live.clear();
+                self.live_problem = None;
             }
+            // An answer can come after signing out.
+            Event::Live { .. } if self.account().is_none() => {}
+            Event::Live { list, result } => match result {
+                Ok(streams) => {
+                    self.live.insert(list, streams);
+                    self.live_problem = None;
+                }
+                Err(error) => {
+                    self.live_problem = Some(format!("Could not see who is live: {error:#}"));
+                }
+            },
             Event::ModQueue(event) => self.mod_event(event),
             Event::Done { channel, action, label } => self.done(channel, action, label, cx),
             Event::Failed { channel, action, text } => {

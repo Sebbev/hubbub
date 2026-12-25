@@ -4,7 +4,7 @@ use crate::{auth::Session, badges::BadgeIndex, rules::Rules};
 use anyhow::{Result, bail};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 #[derive(Clone)]
 pub struct Helix {
@@ -46,6 +46,22 @@ pub enum ModAction {
 pub struct Channel {
     pub id: String,
     pub login: String,
+}
+
+/// Which channels to list among those that are live.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LiveList {
+    Followed,
+    Popular,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stream {
+    pub login: String,
+    pub name: String,
+    pub title: String,
+    pub game: String,
+    pub viewers: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,6 +227,33 @@ impl Helix {
             [("broadcaster_id", channel.id.as_str()), ("moderator_id", me), ("status", "pending")];
         let list = self.pages("moderation/unban_requests", &query).await?;
         Ok(list.iter().map(|r| unban_request(r, channel.clone())).collect())
+    }
+
+    /// Those with most viewers first.
+    pub async fn live(&self, list: LiveList) -> Result<Vec<Stream>> {
+        let streams = match list {
+            LiveList::Followed => {
+                let me = self.session.account.id.as_str();
+                self.pages("streams/followed", &[("user_id", me)]).await?
+            }
+            LiveList::Popular => {
+                let page = self.call(Method::GET, "streams", &[("first", "100")], None).await?;
+                page["data"].as_array().cloned().unwrap_or_default()
+            }
+        };
+        let mut seen = HashSet::new();
+        Ok(streams
+            .iter()
+            .map(|s| Stream {
+                login: string(s, "user_login"),
+                name: string(s, "user_name"),
+                title: string(s, "title"),
+                game: string(s, "game_name"),
+                viewers: s["viewer_count"].as_u64().unwrap_or_default(),
+            })
+            // One can turn up on two pages when the order changes in between.
+            .filter(|s| seen.insert(s.login.clone()))
+            .collect())
     }
 
     /// The badges every channel has, or those one channel made itself.

@@ -227,6 +227,28 @@ async fn http(mut stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
             badge("subscriber", "6", "Subscriber", "5d9f2208-5dd8-11e7-8513-2ff4adfae661"),
             badge("broadcaster", "1", "Broadcaster", "5527c58c-fb7d-422d-b71b-f309dcb85cc1"),
         ]);
+    } else if call.contains("/streams") {
+        let stream = |login: &str, game: &str, title: &str, viewers: u64| {
+            json!({"user_login": login, "user_name": login, "game_name": game, "title": title,
+                   "viewer_count": viewers})
+        };
+        data = if call.contains("/streams/followed") {
+            json!([
+                stream("ann", "Factorio", "The factory must grow, day 12", 1843),
+                stream("bob", "Just Chatting", "Morgonkaffe och åsikter", 212)
+            ])
+        } else {
+            (1..=100)
+                .map(|n| {
+                    stream(
+                        &format!("big{n}"),
+                        "Chess",
+                        "A very long title that says a lot about what is going on today",
+                        200_000 / n,
+                    )
+                })
+                .collect()
+        };
     } else if call.contains("/moderation/channels") {
         data = json!([{"broadcaster_id": "ann", "broadcaster_login": "ann"},
                       {"broadcaster_id": "bob", "broadcaster_login": "bob"}]);

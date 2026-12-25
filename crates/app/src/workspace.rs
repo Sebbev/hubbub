@@ -3,6 +3,7 @@
 use crate::{
     hub::{Hub, HubEvent},
     keys::*,
+    live::LivePanel,
     pane::{ChatPane, PaneEvent},
     panels::{MentionsPanel, QueuePanel, SearchPanel, ShowUser},
     settings_view::{SettingsEvent, SettingsView},
@@ -49,6 +50,7 @@ pub enum Place {
 }
 
 enum Side {
+    Live(Entity<LivePanel>),
     Mentions(Entity<MentionsPanel>),
     Queue(Entity<QueuePanel>),
     Search(Entity<SearchPanel>),
@@ -553,6 +555,15 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn show_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.side, Some(Side::Live(_))) {
+            return self.toggle_side(None, window, cx);
+        }
+        let panel = cx.new(|cx| LivePanel::new(window, cx));
+        panel.read(cx).filter.clone().update(cx, |input, cx| input.focus(window, cx));
+        self.toggle_side(Some(Side::Live(panel)), window, cx);
+    }
+
     pub fn show_mentions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = matches!(self.side, Some(Side::Mentions(_)));
         let side = (!open).then(|| Side::Mentions(cx.new(|_| MentionsPanel)));
@@ -589,6 +600,7 @@ impl Workspace {
     pub fn demo(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
         match what {
             "queue" => self.show_queue(window, cx),
+            "live" => self.show_live(window, cx),
             "mentions" => self.show_mentions(window, cx),
             "search" => self.show_search(window, cx),
             "join" => self.ask_to_join(Place::Right, window, cx),
@@ -708,6 +720,10 @@ impl Workspace {
             .gap(px(2.))
             .pr(px(6.))
             .child(
+                ui::icon_button("live", "radio", keys("live"), &p)
+                    .on_click(cx.listener(|this, _, window, cx| this.show_live(window, cx))),
+            )
+            .child(
                 ui::icon_button("search", "search", keys("search"), &p)
                     .on_click(cx.listener(|this, _, window, cx| this.show_search(window, cx))),
             )
@@ -809,6 +825,11 @@ impl Workspace {
                 .child(ui::button("first", "Add a channel", Look::Primary, &p).h(px(32.)).on_click(
                     cx.listener(|this, _, window, cx| this.ask_to_join(Place::Tab, window, cx)),
                 ))
+                .child(
+                    ui::button("first-live", "See who is live", Look::Plain, &p)
+                        .h(px(32.))
+                        .on_click(cx.listener(|this, _, window, cx| this.show_live(window, cx))),
+                )
                 .into_any_element();
         };
         let several = tab.panes().count() > 1;
@@ -903,6 +924,7 @@ impl Workspace {
     fn side_panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let p = ui::palette(cx);
         let (title, panel) = match self.side.as_ref()? {
+            Side::Live(panel) => ("Live", panel.clone().into_any_element()),
             Side::Mentions(panel) => ("Mentions", panel.clone().into_any_element()),
             Side::Queue(panel) => ("Mod queue", panel.clone().into_any_element()),
             Side::Search(panel) => ("Chat logs", panel.clone().into_any_element()),
@@ -1103,6 +1125,7 @@ impl Render for Workspace {
                     pane.update(cx, |pane, cx| pane.watch(cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &ShowLive, window, cx| this.show_live(window, cx)))
             .on_action(cx.listener(|this, _: &ShowSearch, window, cx| this.show_search(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ShowMentions, window, cx| this.show_mentions(window, cx)),

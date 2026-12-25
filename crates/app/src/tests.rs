@@ -12,7 +12,7 @@ use chat_core::{
     auth::{Account, CHAT_SCOPES, MOD_SCOPES},
     badges::{Badge, BadgeIndex},
     eventsub::{Held, ModEvent},
-    helix::{Channel, ModAction},
+    helix::{Channel, LiveList, ModAction, Stream},
     message::User,
     settings::{Paths, Tab},
 };
@@ -850,4 +850,63 @@ fn a_reopened_chat_shows_what_was_said_before(cx: &mut TestAppContext) {
         assert_eq!(c.mentions, 0, "old mentions are not news");
     });
     app.hub.read_with(app.cx, |hub, _| assert!(hub.mentions.is_empty()));
+}
+
+fn live(login: &str, game: &str) -> Stream {
+    let (login, game) = (login.to_owned(), game.to_owned());
+    Stream { name: login.clone(), login, game, title: String::new(), viewers: 5 }
+}
+
+/// Which lists of live channels were asked for.
+fn asked(app: &App) -> Vec<LiveList> {
+    let list = |c| if let Command::LoadLive(list) = c { Some(list) } else { None };
+    app.sent.borrow_mut().drain(..).filter_map(list).collect()
+}
+
+#[gpui::test]
+fn live_channels_open_from_the_panel(cx: &mut TestAppContext) {
+    let mut app = start("live", &[&["ann"]], cx);
+    let player = FakePlayer::install(&mut app);
+    app.keys("main-shift-l");
+    assert!(asked(&app).is_empty(), "nobody is signed in");
+    app.sign_in();
+    assert_eq!(asked(&app), [LiveList::Followed], "signing in is enough");
+    // Signing in moved the keyboard to the chat. Opening the panel takes it back.
+    app.keys("main-shift-l main-shift-l");
+
+    let streams = vec![live("ann", "Chess"), live("bob", "Factorio"), live("cid", "Chess")];
+    app.event(Event::Live { list: LiveList::Followed, result: Ok(streams) });
+    app.write("facto");
+    app.keys("enter");
+    assert_eq!(app.tabs(), [[["ann"]], [["bob"]]], "the one that matches");
+
+    // The filter still says "facto", so bob is the only row.
+    app.draw();
+    let at = app.cx.debug_bounds("live-watch-0").expect("a button for the stream").center();
+    app.cx.simulate_click(at, Modifiers::default());
+    app.cx.run_until_parked();
+    assert_eq!(player.told(), [watch("bob")]);
+    assert_eq!(app.tabs().len(), 2, "the chat is open already");
+
+    app.event(Event::Live { list: LiveList::Followed, result: Err(anyhow::anyhow!("no")) });
+    app.hub.read_with(app.cx, |h, _| {
+        assert_eq!(h.live[&LiveList::Followed].len(), 3, "the old list stays");
+        assert!(h.live_problem.is_some());
+    });
+    app.event(Event::SignedOut { reason: None });
+    assert!(app.hub.read_with(app.cx, |h, _| h.live.is_empty() && h.live_problem.is_none()));
+}
+
+#[gpui::test]
+fn followed_channels_need_their_permission(cx: &mut TestAppContext) {
+    let mut app = start("follows", &[&["ann"]], cx);
+    let scopes = MOD_SCOPES.iter().map(|s| s.to_string()).collect();
+    app.event(Event::SignedIn(Account { id: "me".into(), login: "me".into(), scopes }));
+    app.keys("main-shift-l");
+    assert!(asked(&app).is_empty(), "Twitch would say no");
+    app.draw();
+    let at = app.cx.debug_bounds("live-sign-in").expect("a way to allow it").center();
+    app.cx.simulate_click(at, Modifiers::default());
+    let sent = app.sent.borrow();
+    assert!(matches!(sent.last(), Some(Command::SignIn { moderator: true })), "keeps mod tools");
 }
