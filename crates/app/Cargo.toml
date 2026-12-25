@@ -1,0 +1,25 @@
+[package]
+name = "app"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow = "1"
+chat_core = { path = "../core" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+gpui = "0.3"
+gpui-component = "1.1"
+gpui_platform = { version = "0.3", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
+player_link = { path = "../player_link" }
+image = { version = "0.25", default-features = false }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["sync"] }
+toml = "1"
+
+# Linux needs GTK for a tray icon, so the tray is macOS and Windows only for now.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+tray-icon = "0.29"
+
+[dev-dependencies]
+serde_json = "1"
+gpui = { version = "0.3", features = ["test-support"] }

@@ -1,0 +1,1211 @@
+//! One chat: messages, composer, and everything that floats above them.
+
+use crate::{
+    card::{self, UserCard},
+    complete::{Suggestion, suggest},
+    hub::{Channel, Hub, HubEvent, SignIn, human, parse_duration},
+    keys::Complete,
+    row::{Hit, Row, RowElement, RowEvents},
+    ui::{self, Look},
+};
+use chat_core::{
+    Command,
+    helix::ModAction,
+    logs,
+    message::{Kind, User},
+    settings::Animation,
+};
+use gpui::{
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, FollowMode, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    ListAlignment, ListState, MouseButton, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, anchored, deferred, div,
+    list, prelude::FluentBuilder, px,
+};
+use gpui_component::{
+    Sizable,
+    input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp},
+    switch::Switch,
+};
+use std::{ops::Range, rc::Rc, time::Duration};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PaneEvent {
+    Focused,
+    Close,
+    PopOut,
+    SplitRight,
+}
+
+struct Toast {
+    text: SharedString,
+    failed: bool,
+    can_undo: bool,
+    id: u64,
+}
+
+pub struct ChatPane {
+    hub: Entity<Hub>,
+    pub login: String,
+    channel: Entity<Channel>,
+    list: ListState,
+    seen: (u64, u64),
+    style: u64,
+    /// Messages received when the user scrolled up, to count what came after.
+    left_tail_at: Option<u64>,
+    pub input: Entity<InputState>,
+    suggestions: Vec<Suggestion>,
+    suggestion: usize,
+    replacing: Range<usize>,
+    reply_to: Option<Rc<Row>>,
+    /// The message picked for keyboard actions.
+    target: Option<Rc<Row>>,
+    confirm_ban: bool,
+    target_focus: FocusHandle,
+    card: Option<Entity<UserCard>>,
+    menu: Option<(Point<Pixels>, Rc<Row>)>,
+    hover: Option<(String, Point<Pixels>)>,
+    hovered_row: Option<Rc<Row>>,
+    toast: Option<Toast>,
+    toasts: u64,
+    options: bool,
+    sent: Vec<String>,
+    sent_ix: Option<usize>,
+    /// In its own window, so splitting and popping out make no sense.
+    alone: bool,
+    events: Rc<dyn RowEvents>,
+    _subscriptions: Vec<Subscription>,
+    _card: Option<Subscription>,
+}
+
+impl EventEmitter<PaneEvent> for ChatPane {}
+
+impl Focusable for ChatPane {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+}
+
+struct Events {
+    pane: WeakEntity<ChatPane>,
+    hub: Entity<Hub>,
+}
+
+impl RowEvents for Events {
+    fn pressed(&self, row: &Rc<Row>, hit: Option<Hit>, window: &mut Window, cx: &mut App) {
+        self.pane.update(cx, |pane, cx| pane.pressed(row, hit, window, cx)).ok();
+    }
+
+    fn menu(&self, row: &Rc<Row>, at: Point<Pixels>, _: &mut Window, cx: &mut App) {
+        self.pane
+            .update(cx, |pane, cx| {
+                if !row.message.borrow().user.login.is_empty() {
+                    pane.menu = Some((at, row.clone()));
+                    cx.notify();
+                }
+            })
+            .ok();
+    }
+
+    fn hovered(&self, row: &Rc<Row>, hit: Option<Hit>, at: Point<Pixels>, cx: &mut App) {
+        self.pane.update(cx, |pane, cx| pane.hovered(row, hit, at, cx)).ok();
+    }
+
+    fn animate(&self, cx: &mut App) {
+        Hub::animate(&self.hub, cx);
+    }
+}
+
+impl ChatPane {
+    /// `None` if the channel isn't part of the current layout.
+    pub fn open(
+        login: &str,
+        alone: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<Self>> {
+        let hub = Hub::global(cx);
+        let channel = hub.read(cx).channels.get(login)?.clone();
+        Some(cx.new(|cx| Self::new(login.into(), channel, hub, alone, window, cx)))
+    }
+
+    fn new(
+        login: String,
+        channel: Entity<Channel>,
+        hub: Entity<Hub>,
+        alone: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let hint = format!("Write in {login}");
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+        let list = ListState::new(0, ListAlignment::Bottom, px(300.));
+        list.set_follow_mode(FollowMode::Tail);
+        let subscriptions = vec![
+            cx.observe(&channel, |_, _, cx| cx.notify()),
+            cx.observe(&hub, |_, _, cx| cx.notify()),
+            cx.subscribe(&hub, |this, _, event, cx| {
+                if let HubEvent::Notice { channel, text, failed, can_undo } = event
+                    && *channel == this.login
+                {
+                    this.show_toast(text.clone(), *failed, *can_undo, cx);
+                }
+            }),
+            cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+                InputEvent::Change => this.update_suggestions(false, cx),
+                InputEvent::PressEnter { .. } => this.enter(window, cx),
+                InputEvent::Focus => cx.emit(PaneEvent::Focused),
+                InputEvent::Blur => {
+                    this.suggestions.clear();
+                    cx.notify();
+                }
+            }),
+        ];
+        let events = Rc::new(Events { pane: cx.weak_entity(), hub: hub.clone() });
+        Self {
+            hub,
+            login,
+            channel,
+            list,
+            seen: (0, 0),
+            style: 0,
+            left_tail_at: None,
+            input,
+            suggestions: Vec::new(),
+            suggestion: 0,
+            replacing: 0..0,
+            reply_to: None,
+            target: None,
+            confirm_ban: false,
+            target_focus: cx.focus_handle(),
+            card: None,
+            menu: None,
+            hover: None,
+            hovered_row: None,
+            toast: None,
+            toasts: 0,
+            options: false,
+            sent: Vec::new(),
+            sent_ix: None,
+            alone,
+            events,
+            _subscriptions: subscriptions,
+            _card: None,
+        }
+    }
+
+    /// Shortcuts only work while something visible has focus, and there is no
+    /// text field when signed out.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        if self.hub.read(cx).account().is_none() {
+            self.target_focus.focus(window, cx);
+            return;
+        }
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Tells the list about everything that happened since it was last drawn.
+    fn sync(&mut self, cx: &App) {
+        let channel = self.channel.read(cx);
+        if channel.style.revision != self.style {
+            self.style = channel.style.revision;
+            self.list.remeasure();
+        }
+        let (added, dropped, len) = (channel.added, channel.dropped, channel.log.len());
+        let (new, gone) = ((added - self.seen.0) as usize, (dropped - self.seen.1) as usize);
+        let before = self.list.item_count();
+        if new == 0 && gone == 0 {
+            return;
+        }
+        self.seen = (added, dropped);
+        if gone >= before {
+            self.list.reset(len);
+        } else {
+            self.list.splice(before..before, new);
+            self.list.splice(0..gone, 0);
+        }
+    }
+
+    fn show_toast(&mut self, text: String, failed: bool, can_undo: bool, cx: &mut Context<Self>) {
+        self.toasts += 1;
+        let id = self.toasts;
+        self.toast = Some(Toast { text: text.into(), failed, can_undo, id });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(7)).await;
+            this.update(cx, |this, cx| {
+                if this.toast.as_ref().is_some_and(|t| t.id == id) {
+                    this.toast = None;
+                    cx.notify();
+                }
+            })
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn can_moderate(&self, cx: &App) -> bool {
+        self.hub.read(cx).can_moderate(&self.login)
+    }
+
+    /// Opens what a screenshot needs. See `Workspace::demo`.
+    pub fn demo(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let last = self.channel.read(cx).log.iter().rev().find(|r| pickable(r)).cloned();
+        match (what, last) {
+            ("options", _) => self.options = true,
+            ("card", Some(row)) => {
+                let user = row.message.borrow().user.clone();
+                self.open_card(user, cx);
+            }
+            ("target", _) => self.toggle_target(window, cx),
+            ("menu", Some(row)) => self.menu = Some((gpui::point(px(200.), px(500.)), row)),
+            ("complete", _) => {
+                self.input.update(cx, |input, cx| input.replace("hello :kek", window, cx));
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    // Mouse
+
+    fn pressed(
+        &mut self,
+        row: &Rc<Row>,
+        hit: Option<Hit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match hit {
+            Some(Hit::User) => {
+                let user = row.message.borrow().user.clone();
+                self.open_card(user, cx);
+            }
+            Some(Hit::Mention(name)) => {
+                let login = name.to_lowercase();
+                let known = self.channel.read(cx).people.get(&login).cloned();
+                let user = known.unwrap_or(User { id: String::new(), login, name });
+                self.open_card(user, cx);
+            }
+            Some(Hit::Link(url)) => cx.open_url(&url),
+            _ if self.can_moderate(cx) && !row.message.borrow().user.id.is_empty() => {
+                self.set_target(row.clone(), window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn hovered(
+        &mut self,
+        row: &Rc<Row>,
+        hit: Option<Hit>,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let label = match hit {
+            Some(Hit::Emote(e)) => Some(format!("{} · {}", e.name, e.provider.label())),
+            Some(Hit::Badge(title)) => Some(title),
+            Some(Hit::Link(url)) => Some(url),
+            _ => None,
+        };
+        let same_row = self.hovered_row.as_ref().is_some_and(|r| Rc::ptr_eq(r, row));
+        if self.hover.as_ref().map(|h| &h.0) != label.as_ref() || !same_row {
+            self.hover = label.map(|label| (label, at));
+            self.hovered_row = Some(row.clone());
+            cx.notify();
+        }
+    }
+
+    pub fn open_card(&mut self, user: User, cx: &mut Context<Self>) {
+        let (login, id) = (self.login.clone(), self.channel.read(cx).id.clone());
+        let card = cx.new(|cx| UserCard::new(user, login, id, cx));
+        self._card = Some(cx.subscribe(&card, |this, _, _: &card::Close, cx| {
+            this.card = None;
+            cx.notify();
+        }));
+        self.card = Some(card);
+        cx.notify();
+    }
+
+    // Keyboard moderation
+
+    fn set_target(&mut self, row: Rc<Row>, window: &mut Window, cx: &mut Context<Self>) {
+        self.list.pause_following_tail();
+        self.left_tail_at.get_or_insert(self.channel.read(cx).added);
+        self.confirm_ban = false;
+        self.target = Some(row);
+        self.target_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Picks the newest message, or lets go of the current one.
+    pub fn toggle_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.target.is_some() {
+            return self.release_target(window, cx);
+        }
+        self.sync(cx);
+        let newest = self.channel.read(cx).log.iter().rev().find(|r| pickable(r)).cloned();
+        if let Some(row) = newest {
+            self.set_target(row, window, cx);
+        }
+    }
+
+    fn release_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.target = None;
+        self.confirm_ban = false;
+        self.follow(cx);
+        self.focus(window, cx);
+    }
+
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        self.left_tail_at = None;
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.list.scroll_to_end();
+        cx.notify();
+    }
+
+    fn move_target(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.target.clone() else { return };
+        let channel = self.channel.read(cx);
+        let Some(mut ix) = channel.log.iter().position(|r| Rc::ptr_eq(r, &target)) else {
+            // It scrolled out of memory.
+            return self.release_target(window, cx);
+        };
+        while let Some(next) = ix.checked_add_signed(by) {
+            let Some(row) = channel.log.get(next).cloned() else { break };
+            ix = next;
+            if pickable(&row) {
+                self.sync(cx);
+                self.list.scroll_to_reveal_item(ix);
+                self.set_target(row, window, cx);
+                break;
+            }
+        }
+    }
+
+    fn target_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.target.clone() else { return };
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.platform || modifiers.control || modifiers.alt {
+            return;
+        }
+        cx.stop_propagation();
+        let key = event.keystroke.key.as_str();
+        if self.confirm_ban {
+            self.confirm_ban = false;
+            if matches!(key, "enter" | "b" | "y") {
+                self.ban(&target, cx);
+            }
+            cx.notify();
+            return;
+        }
+        match key {
+            "up" | "k" => self.move_target(-1, window, cx),
+            "down" | "j" => self.move_target(1, window, cx),
+            "escape" => self.release_target(window, cx),
+            "r" => {
+                self.reply(target, window, cx);
+            }
+            "c" => self.copy(&target, cx),
+            "u" => {
+                let user = target.message.borrow().user.clone();
+                self.open_card(user, cx);
+            }
+            // Holding a key down must not punish anyone twice.
+            _ if event.is_held => {}
+            "z" => self.undo(cx),
+            "d" | "b" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+                if !self.can_moderate(cx) =>
+            {
+                self.show_toast("You don't moderate this channel".into(), true, false, cx);
+            }
+            "d" => self.delete(&target, cx),
+            "b" if self.hub.read(cx).settings.moderation.confirm_bans => {
+                self.confirm_ban = true;
+                cx.notify();
+            }
+            "b" => self.ban(&target, cx),
+            digit => {
+                let presets = &self.hub.read(cx).settings.moderation.timeouts;
+                let ix = digit.parse::<usize>().ok().and_then(|d| d.checked_sub(1));
+                if let Some(seconds) = ix.and_then(|ix| presets.get(ix)).copied() {
+                    let user = target.message.borrow().user.clone();
+                    self.timeout(user, seconds, String::new(), cx);
+                }
+            }
+        }
+    }
+
+    fn moderate(&self, action: ModAction, label: String, cx: &mut Context<Self>) {
+        let login = self.login.clone();
+        self.hub.update(cx, |hub, _| hub.moderate(&login, None, action, label));
+    }
+
+    fn timeout(&self, user: User, seconds: u32, reason: String, cx: &mut Context<Self>) {
+        let label = format!("Timed out {} for {}", user.name, human(seconds));
+        self.moderate(ModAction::Timeout { user_id: user.id, seconds, reason }, label, cx);
+    }
+
+    fn ban(&self, row: &Row, cx: &mut Context<Self>) {
+        let user = row.message.borrow().user.clone();
+        let action = ModAction::Ban { user_id: user.id, reason: String::new() };
+        self.moderate(action, format!("Banned {}", user.name), cx);
+    }
+
+    fn delete(&self, row: &Row, cx: &mut Context<Self>) {
+        let message = row.message.borrow();
+        let action = ModAction::Delete { message_id: message.id.clone() };
+        self.moderate(action, format!("Removed a message from {}", message.user.name), cx);
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        if !self.hub.update(cx, |hub, cx| hub.undo_last(cx)) {
+            self.show_toast("Nothing to undo".into(), false, false, cx);
+        }
+    }
+
+    fn copy(&mut self, row: &Row, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(row.message.borrow().text.clone()));
+        self.show_toast("Copied".into(), false, false, cx);
+    }
+
+    fn reply(&mut self, row: Rc<Row>, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_target(window, cx);
+        self.reply_to = Some(row);
+        cx.notify();
+    }
+
+    // Writing
+
+    fn update_suggestions(&mut self, asked: bool, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        let (text, cursor) = (input.value(), input.cursor());
+        let (hub, channel) = (self.hub.read(cx), self.channel.read(cx));
+        let emotes = channel.emotes.iter().chain(&hub.user_emotes);
+        let found = suggest(&text, cursor, asked, emotes, channel.people.values());
+        let (replacing, suggestions) = found.unwrap_or_default();
+        self.replacing = replacing;
+        self.suggestions = suggestions;
+        self.suggestion = 0;
+        cx.notify();
+    }
+
+    fn complete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.suggestions.is_empty() {
+            self.update_suggestions(true, cx);
+            if self.suggestions.len() != 1 {
+                return;
+            }
+        }
+        self.accept(self.suggestion, window, cx);
+    }
+
+    fn accept(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(suggestion) = self.suggestions.get(ix).cloned() else { return };
+        let range = self.replacing.clone();
+        self.suggestions.clear();
+        self.input.update(cx, |input, cx| {
+            input.set_selected_range(range, cx);
+            input.replace(suggestion.insert(), window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.suggestions.is_empty() {
+            return self.accept(self.suggestion, window, cx);
+        }
+        let text = self.input.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        if self.hub.read(cx).account().is_none() {
+            return self.show_toast("Sign in to chat".into(), true, false, cx);
+        }
+        if text.chars().count() > 500 {
+            let text = format!("Too long: {} of 500 characters", text.chars().count());
+            return self.show_toast(text, true, false, cx);
+        }
+        if text.starts_with('/') && !text.starts_with("/me ") {
+            if let Err(problem) = self.slash(&text, cx) {
+                return self.show_toast(problem, true, false, cx);
+            }
+        } else {
+            let reply_to = self.reply_to.take().map(|r| r.message.borrow().id.clone());
+            let command =
+                Command::Send { channel: self.login.clone(), text: text.clone(), reply_to };
+            self.hub.read(cx).command(command);
+        }
+        self.sent.push(text);
+        self.sent_ix = None;
+        self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.suggestions.clear();
+        self.follow(cx);
+    }
+
+    fn slash(&mut self, text: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let mut words = text.split_whitespace();
+        let command = words.next().unwrap_or_default();
+        if !matches!(command, "/timeout" | "/ban" | "/unban" | "/untimeout" | "/user") {
+            return Err(format!("Unknown command {command}. Try /timeout, /ban, /unban or /user"));
+        }
+        let name = words.next().ok_or_else(|| format!("Write {command} followed by a name"))?;
+        let login = name.trim_start_matches('@').to_lowercase();
+        let user = self.find_user(&login, cx);
+        if command == "/user" {
+            let user = user.unwrap_or(User { id: String::new(), name: login.clone(), login });
+            self.open_card(user, cx);
+            return Ok(());
+        }
+        if !self.can_moderate(cx) {
+            return Err("You don't moderate this channel".into());
+        }
+        let user =
+            user.ok_or_else(|| format!("{login} hasn't written here while you were here"))?;
+        let rest: Vec<_> = words.collect();
+        match command {
+            "/timeout" => {
+                let seconds = rest.first().map_or(Some(600), |d| parse_duration(d));
+                let seconds = seconds.ok_or("Write the length like 30s, 10m, 1h or 2d")?;
+                let reason = rest.iter().skip(1).copied().collect::<Vec<_>>().join(" ");
+                self.timeout(user, seconds, reason, cx);
+            }
+            "/ban" => {
+                let action = ModAction::Ban { user_id: user.id, reason: rest.join(" ") };
+                self.moderate(action, format!("Banned {}", user.name), cx);
+            }
+            _ => {
+                let action = ModAction::Unban { user_id: user.id };
+                self.moderate(action, format!("Unbanned {}", user.name), cx);
+            }
+        }
+        Ok(())
+    }
+
+    /// Someone seen since start, or else in the logs.
+    fn find_user(&self, login: &str, cx: &App) -> Option<User> {
+        if let Some(user) = self.channel.read(cx).people.get(login) {
+            return Some(user.clone());
+        }
+        let query = logs::Query {
+            channel: Some(self.login.clone()),
+            user: Some(login.into()),
+            limit: 1,
+            ..Default::default()
+        };
+        let entry = logs::search(&self.hub.read(cx).paths.logs, &query).ok()?.pop()?;
+        Some(User { id: entry.user_id, login: entry.login, name: entry.name })
+    }
+
+    /// Arrow keys: walk the suggestions, or bring back earlier messages.
+    fn arrow(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let count = self.suggestions.len();
+        if count > 0 {
+            self.suggestion = (self.suggestion + if up { count - 1 } else { 1 }) % count;
+            cx.notify();
+            return;
+        }
+        let ix = match (self.sent_ix, up) {
+            (None, true) => self.sent.len().checked_sub(1),
+            (Some(ix), true) => Some(ix.saturating_sub(1)),
+            (Some(ix), false) => Some(ix + 1).filter(|ix| *ix < self.sent.len()),
+            (None, false) => return,
+        };
+        self.sent_ix = ix;
+        let text = ix.map(|ix| self.sent[ix].clone()).unwrap_or_default();
+        self.input.update(cx, |input, cx| {
+            let end = text.len();
+            input.set_value(text, window, cx);
+            input.set_selected_range(end..end, cx);
+        });
+    }
+
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.suggestions.is_empty() {
+            self.suggestions.clear();
+        } else if self.reply_to.take().is_none() && self.card.take().is_none() {
+            self.follow(cx);
+        }
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    // Drawing
+
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = ui::palette(cx);
+        let hub = self.hub.read(cx);
+        let muted = hub.settings.channel(&self.login).muted;
+        let status = match (hub.connected, self.channel.read(cx).id.is_some()) {
+            (false, _) => Some("Connecting…"),
+            (true, false) => Some("Joining…"),
+            _ => None,
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .h(px(34.))
+            .pl(px(12.))
+            .pr(px(4.))
+            .border_b_1()
+            .border_color(p.border)
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.login.clone()),
+            )
+            .when(muted, |d| d.child(div().pl(px(6.)).child(ui::icon("bell-off", p.dim))))
+            .children(
+                status.map(|s| div().pl(px(8.)).text_size(px(12.)).text_color(p.dim).child(s)),
+            )
+            .child(div().flex_1())
+            .child(self.watch_button(cx))
+            .child(ui::icon_button("options", "ellipsis", "Channel options", &p).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.options = !this.options;
+                    cx.notify();
+                }),
+            ))
+            .when(!self.alone, |d| {
+                d.child(
+                    ui::icon_button("split", "columns-2", "Split right", &p)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::SplitRight))),
+                )
+                .child(
+                    ui::icon_button("pop-out", "external-link", "Move to its own window", &p)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::PopOut))),
+                )
+                .child(
+                    ui::icon_button("close", "x", "Close chat", &p)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::Close))),
+                )
+            })
+    }
+
+    fn watch_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = ui::palette(cx);
+        let watching = self.hub.read(cx).player.channel.as_ref() == Some(&self.login);
+        let tip = if watching { "Show the player" } else { "Watch the stream" };
+        ui::icon_button("watch", "tv", tip, &p)
+            .when(watching, |b| b.bg(p.raised))
+            .on_click(cx.listener(|this, _, _, cx| this.watch(cx)))
+    }
+
+    pub fn watch(&mut self, cx: &mut Context<Self>) {
+        let login = self.login.clone();
+        cx.emit(PaneEvent::Focused);
+        self.hub.update(cx, |hub, cx| hub.watch(&login, cx));
+    }
+
+    fn options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = ui::palette(cx);
+        let hub = self.hub.read(cx);
+        let own = hub.settings.channel(&self.login);
+        let logging = hub.settings.logs_channel(&self.login);
+        let size = own.font_size.unwrap_or(hub.settings.appearance.font_size);
+        let edit = {
+            let (hub, login) = (self.hub.clone(), self.login.clone());
+            move |cx: &mut App, edit: &dyn Fn(&mut chat_core::settings::ChannelSettings)| {
+                hub.update(cx, |hub, cx| {
+                    hub.change(cx, |s| edit(s.channels.entry(login.clone()).or_default()));
+                });
+            }
+        };
+        let (mute, log, font, animation, reset) =
+            (edit.clone(), edit.clone(), edit.clone(), edit.clone(), edit);
+        let options = [
+            (None, "Default".into()),
+            (Some(Animation::Always), "On".into()),
+            (Some(Animation::OnHover), "Hover".into()),
+            (Some(Animation::Never), "Off".into()),
+        ];
+        let reload = self.login.clone();
+        div()
+            .occlude()
+            .w(px(330.))
+            .p(px(12.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .rounded(px(10.))
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.options = false;
+                cx.notify();
+            }))
+            .child(ui::setting(
+                "Mute mentions",
+                "No counts or notifications",
+                Switch::new("mute").small().checked(own.muted).on_click(move |on, _, cx| {
+                    mute(cx, &|c| c.muted = *on);
+                }),
+                &p,
+            ))
+            .child(ui::setting(
+                "Keep chat logs",
+                "Saved on this computer only",
+                Switch::new("log").small().checked(logging).on_click(move |on, _, cx| {
+                    log(cx, &|c| c.log = Some(*on));
+                }),
+                &p,
+            ))
+            .child(ui::setting(
+                "Text size",
+                "",
+                ui::stepper("size", format!("{size}"), &p, move |by, cx| {
+                    font(cx, &|c| c.font_size = Some(size + by));
+                }),
+                &p,
+            ))
+            .child(div().pt(px(9.)).pb(px(6.)).child("Moving emotes"))
+            .child(ui::choices("animation", options, &own.animation, &p, move |value, cx| {
+                animation(cx, &|c| c.animation = value);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .pt(px(12.))
+                    .child(
+                        ui::button("reset", "Use defaults", Look::Plain, &p)
+                            .on_click(move |_, _, cx| reset(cx, &|c| *c = Default::default())),
+                    )
+                    .child(ui::button("reload", "Reload emotes", Look::Plain, &p).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.hub.read(cx).command(Command::ReloadEmotes(reload.clone()));
+                            this.options = false;
+                            cx.notify();
+                        }),
+                    )),
+            )
+    }
+
+    fn messages(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (channel, events) = (self.channel.clone(), self.events.clone());
+        let images = self.hub.read(cx).images.clone();
+        let (target, hovered) = (self.target.clone(), self.hovered_row.clone());
+        list(self.list.clone(), move |ix, _, cx| {
+            let channel = channel.read(cx);
+            let Some(row) = channel.log.get(ix).cloned() else { return div().into_any_element() };
+            let is = |other: &Option<Rc<Row>>| other.as_ref().is_some_and(|r| Rc::ptr_eq(r, &row));
+            RowElement {
+                targeted: is(&target),
+                hovered: is(&hovered),
+                style: channel.style.clone(),
+                images: images.clone(),
+                events: events.clone(),
+                row,
+            }
+            .into_any_element()
+        })
+        .size_full()
+    }
+
+    fn context_menu(&self, at: Point<Pixels>, row: &Rc<Row>, cx: &mut Context<Self>) -> AnyElement {
+        let p = ui::palette(cx);
+        let hover = p.raised;
+        let can_moderate = self.can_moderate(cx) && !row.message.borrow().user.id.is_empty();
+        type Run = fn(&mut ChatPane, Rc<Row>, &mut Window, &mut Context<ChatPane>);
+        let mut items: Vec<(&str, &str, Run)> = vec![
+            ("reply", "Reply", |this, row, window, cx| this.reply(row, window, cx)),
+            ("copy", "Copy message", |this, row, _, cx| this.copy(&row, cx)),
+            ("user", "Show user", |this, row, _, cx| {
+                let user = row.message.borrow().user.clone();
+                this.open_card(user, cx);
+            }),
+        ];
+        if can_moderate {
+            items.push(("trash", "Remove message", |this, row, _, cx| this.delete(&row, cx)));
+            items.push(("shield", "Pick for keyboard actions", |this, row, window, cx| {
+                this.set_target(row, window, cx);
+            }));
+        }
+        let items = items.into_iter().enumerate().map(|(ix, (icon, label, run))| {
+            let row = row.clone();
+            div()
+                .id(("menu", ix))
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .px(px(9.))
+                .h(px(28.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(ui::icon(icon, p.dim))
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.menu = None;
+                    run(this, row.clone(), window, cx);
+                    cx.notify();
+                }))
+        });
+        let menu = div()
+            .occlude()
+            .min_w(px(190.))
+            .p(px(4.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .rounded(px(8.))
+            .shadow_lg()
+            .children(items)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }));
+        deferred(anchored().position(at).snap_to_window().child(menu)).into_any_element()
+    }
+
+    /// Replaces the composer while a message is picked.
+    fn target_bar(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+        let p = ui::palette(cx);
+        let key = |key: String, label: String| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .px(px(5.))
+                        .rounded(px(4.))
+                        .bg(p.raised)
+                        .font_weight(FontWeight::BOLD)
+                        .child(key),
+                )
+                .child(div().text_color(p.dim).child(label))
+        };
+        let name = row.message.borrow().user.name.clone();
+        let bar = div()
+            .flex_none()
+            .p(px(10.))
+            .border_t_1()
+            .border_color(p.border)
+            .bg(p.surface)
+            .text_size(px(12.));
+        if self.confirm_ban {
+            return bar
+                .child(
+                    div()
+                        .text_color(p.danger)
+                        .font_weight(FontWeight::BOLD)
+                        .child(format!("Ban {name}?")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(12.))
+                        .pt(px(6.))
+                        .child(key("Enter".into(), "ban".into()))
+                        .child(key("Any other key".into(), "cancel".into())),
+                )
+                .into_any_element();
+        }
+        let mut keys = vec![key("↑ ↓".into(), "pick".into())];
+        if self.can_moderate(cx) {
+            let presets = &self.hub.read(cx).settings.moderation.timeouts;
+            let presets = presets.iter().enumerate();
+            keys.extend(presets.map(|(ix, s)| key(format!("{}", ix + 1), human(*s))));
+            keys.push(key("B".into(), "ban".into()));
+            keys.push(key("D".into(), "remove".into()));
+            keys.push(key("Z".into(), "undo".into()));
+        }
+        keys.push(key("R".into(), "reply".into()));
+        keys.push(key("U".into(), "user".into()));
+        keys.push(key("C".into(), "copy".into()));
+        keys.push(key("Esc".into(), "done".into()));
+        bar.child(div().pb(px(6.)).font_weight(FontWeight::BOLD).child(name))
+            .child(div().flex().flex_wrap().gap_x(px(12.)).gap_y(px(5.)).children(keys))
+            .into_any_element()
+    }
+
+    fn composer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = ui::palette(cx);
+        if let Some(target) = &self.target {
+            return self.target_bar(target, cx);
+        }
+        let hub = self.hub.read(cx);
+        let bar = div().flex_none().p(px(8.)).border_t_1().border_color(p.border);
+        if hub.account().is_none() {
+            let waiting = hub.sign_in == SignIn::Waiting;
+            let label = if waiting { "Waiting for you to approve…" } else { "Sign in to chat" };
+            return bar
+                .child(ui::button("sign-in", label, Look::Plain, &p).w_full().h(px(32.)).on_click(
+                    |_, window, cx| window.dispatch_action(Box::new(crate::keys::ShowSettings), cx),
+                ))
+                .into_any_element();
+        }
+        let length = self.input.read(cx).value().chars().count();
+        let suggestions = self.suggestions.iter().enumerate().map(|(ix, suggestion)| {
+            let (label, detail) = match suggestion {
+                Suggestion::Emote(e) => (e.name.clone(), e.provider.label()),
+                Suggestion::Person(name) => (name.clone(), ""),
+            };
+            let picture = match suggestion {
+                Suggestion::Emote(e) => Some(emote_preview(e.clone(), hub.images.clone())),
+                Suggestion::Person(_) => None,
+            };
+            div()
+                .id(("suggestion", ix))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(30.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .when(ix == self.suggestion, |d| d.bg(p.raised))
+                .children(picture)
+                .child(div().flex_1().truncate().child(label))
+                .child(div().text_size(px(11.)).text_color(p.dim).child(detail))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.accept(ix, window, cx);
+                    }),
+                )
+        });
+        bar.relative()
+            .key_context("Composer")
+            .on_action(cx.listener(|this, _: &Complete, window, cx| this.complete(window, cx)))
+            .capture_action(
+                cx.listener(|this, _: &MoveUp, window, cx| this.arrow(true, window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &MoveDown, window, cx| this.arrow(false, window, cx)),
+            )
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
+            .when(!self.suggestions.is_empty(), |d| {
+                d.child(
+                    div()
+                        .occlude()
+                        .absolute()
+                        .bottom_full()
+                        .left(px(8.))
+                        .right(px(8.))
+                        .p(px(4.))
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.border)
+                        .rounded(px(8.))
+                        .shadow_lg()
+                        .children(suggestions),
+                )
+            })
+            .children(self.reply_to.as_ref().map(|row| {
+                let message = row.message.borrow();
+                div()
+                    .flex()
+                    .items_center()
+                    .pb(px(5.))
+                    .text_size(px(12.))
+                    .text_color(p.dim)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .child(format!("Replying to {}: {}", message.user.name, message.text)),
+                    )
+                    .child(ui::icon_button("no-reply", "x", "Don't reply", &p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.reply_to = None;
+                            cx.notify();
+                        }),
+                    ))
+            }))
+            .child(Input::new(&self.input).small().when(length > 400, |input| {
+                let color = if length > 500 { p.danger } else { p.dim };
+                input.suffix(
+                    div().text_size(px(11.)).text_color(color).child(format!("{length}/500")),
+                )
+            }))
+            .into_any_element()
+    }
+
+    fn floating(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = ui::palette(cx);
+        let mut layers = Vec::new();
+        if let Some(at) = self.left_tail_at.filter(|_| self.target.is_none()) {
+            let new = self.channel.read(cx).added - at;
+            let label = if new == 0 {
+                "Back to newest ↓".into()
+            } else {
+                format!("{new} new messages ↓")
+            };
+            layers.push(
+                div()
+                    .absolute()
+                    .bottom(px(10.))
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        ui::button("newest", label, Look::Primary, &p)
+                            .shadow_md()
+                            .on_click(cx.listener(|this, _, _, cx| this.follow(cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(toast) = &self.toast {
+            layers.push(
+                div()
+                    .absolute()
+                    .top(px(8.))
+                    .w_full()
+                    .px(px(8.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .occlude()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(12.))
+                            .py(px(6.))
+                            .bg(p.raised)
+                            .border_1()
+                            .border_color(if toast.failed { p.danger } else { p.border })
+                            .rounded(px(8.))
+                            .shadow_md()
+                            .child(div().min_w(px(0.)).child(toast.text.clone()))
+                            .when(toast.can_undo, |d| {
+                                d.child(ui::button("undo", "Undo", Look::Primary, &p).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.toast = None;
+                                        this.undo(cx);
+                                    }),
+                                ))
+                            }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(card) = &self.card {
+            layers.push(
+                div()
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(8.))
+                    .left(px(8.))
+                    .bottom(px(8.))
+                    .flex()
+                    .justify_end()
+                    .child(
+                        div().w_full().max_w(px(350.)).h_full().max_h(px(460.)).child(card.clone()),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if self.options {
+            layers.push(
+                deferred(div().absolute().top(px(4.)).right(px(6.)).child(self.options(cx)))
+                    .into_any_element(),
+            );
+        }
+        if let Some((at, row)) = &self.menu {
+            layers.push(self.context_menu(*at, row, cx));
+        } else if let Some((label, at)) = &self.hover {
+            let tip = div()
+                .px(px(8.))
+                .py(px(4.))
+                .max_w(px(420.))
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.border)
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .child(label.clone());
+            let at = *at + gpui::point(px(10.), px(16.));
+            layers.push(
+                deferred(anchored().position(at).snap_to_window().child(tip)).into_any_element(),
+            );
+        }
+        layers
+    }
+}
+
+/// Messages by people, as opposed to announcements.
+fn pickable(row: &Rc<Row>) -> bool {
+    let message = row.message.borrow();
+    message.kind != Kind::Local && !message.user.login.is_empty() && !message.text.is_empty()
+}
+
+/// A still emote for the suggestion list.
+fn emote_preview(
+    emote: std::sync::Arc<chat_core::Emote>,
+    images: Rc<std::cell::RefCell<crate::images::ImageStore>>,
+) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let height = (f32::from(bounds.size.height) * window.scale_factor()).ceil() as u32;
+            let mut images = images.borrow_mut();
+            if let Some(picture) = images.get(&emote, height) {
+                let aspect = images.aspect(&emote).unwrap_or(1.);
+                let mut size = bounds.size;
+                if aspect > 1. {
+                    size.height = size.width / aspect;
+                } else {
+                    size.width = size.height * aspect;
+                }
+                let origin = bounds.center() - gpui::point(size.width / 2., size.height / 2.);
+                let area = gpui::Bounds::new(origin, size);
+                let image = picture.image.clone();
+                window.paint_image(area, area, Default::default(), image, 0, false).ok();
+            }
+        },
+    )
+    .size(px(24.))
+    .flex_none()
+}
+
+impl Render for ChatPane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let following = self.list.is_following_tail();
+        if following {
+            self.left_tail_at = None;
+        } else if self.left_tail_at.is_none() {
+            self.left_tail_at = Some(self.channel.read(cx).added);
+        }
+        self.sync(cx);
+        let p = ui::palette(cx);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.background)
+            .text_color(p.text)
+            .text_size(px(13.5))
+            .child(self.header(cx))
+            .child(
+                div()
+                    .id("messages")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .relative()
+                    .overflow_hidden()
+                    .key_context("Picking")
+                    .track_focus(&self.target_focus)
+                    .on_key_down(cx.listener(Self::target_key))
+                    .on_hover(cx.listener(|this, inside, _, cx| {
+                        if !inside {
+                            this.hover = None;
+                            this.hovered_row = None;
+                            cx.notify();
+                        }
+                    }))
+                    .child(self.messages(cx))
+                    .children(self.floating(cx)),
+            )
+            .child(self.composer(cx))
+    }
+}

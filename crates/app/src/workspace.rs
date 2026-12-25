@@ -1,0 +1,928 @@
+//! The main window: tabs of chats side by side, plus panels and dialogs.
+
+use crate::{
+    hub::{Hub, HubEvent},
+    keys::*,
+    pane::{ChatPane, PaneEvent},
+    panels::{MentionsPanel, QueuePanel, SearchPanel, ShowUser},
+    settings_view::{SettingsEvent, SettingsView},
+    ui::{self, Look},
+    windows,
+};
+use chat_core::{
+    engine::parse_channel,
+    settings::{Tab, Workspace as Layout},
+};
+use gpui::{
+    AnyElement, App, AppContext, Context, Entity, EntityId, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+};
+use gpui_component::{
+    TitleBar,
+    input::{Input, InputEvent, InputState},
+    resizable::{h_resizable, resizable_panel, v_resizable},
+};
+use std::collections::HashSet;
+
+type Column = Vec<Entity<ChatPane>>;
+
+struct TabView {
+    /// Stays the same when tabs move, so split sizes follow along.
+    id: usize,
+    columns: Vec<Column>,
+}
+
+impl TabView {
+    fn panes(&self) -> impl Iterator<Item = &Entity<ChatPane>> {
+        self.columns.iter().flatten()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Place {
+    Tab,
+    Right,
+    Down,
+}
+
+enum Side {
+    Mentions(Entity<MentionsPanel>),
+    Queue(Entity<QueuePanel>),
+    Search(Entity<SearchPanel>),
+}
+
+struct Join {
+    place: Place,
+    input: Entity<InputState>,
+    problem: Option<&'static str>,
+}
+
+pub struct Workspace {
+    hub: Entity<Hub>,
+    tabs: Vec<TabView>,
+    active: usize,
+    next_id: usize,
+    /// The chat that shortcuts apply to.
+    focused: Option<EntityId>,
+    side: Option<Side>,
+    settings: Option<Entity<SettingsView>>,
+    join: Option<Join>,
+    asking_to_close: bool,
+    focus: FocusHandle,
+    /// Takes the keyboard while a dialog is open.
+    dialog_focus: FocusHandle,
+    signed_in: bool,
+    /// This view's own ID, for telling the hub who is asking.
+    own_id: EntityId,
+    subscriptions: Vec<Subscription>,
+    pane_events: Vec<(EntityId, Subscription)>,
+}
+
+#[derive(Clone)]
+struct DraggedTab(usize, SharedString);
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = ui::palette(cx);
+        div()
+            .px(px(12.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .bg(p.raised)
+            .text_color(p.text)
+            .text_size(px(12.5))
+            .child(self.1.clone())
+    }
+}
+
+impl Workspace {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let hub = Hub::global(cx);
+        let subscriptions = vec![
+            cx.observe_in(&hub, window, |this, hub, window, cx| {
+                // The text field comes and goes with the account.
+                let signed_in = hub.read(cx).account().is_some();
+                if signed_in != this.signed_in {
+                    this.signed_in = signed_in;
+                    if this.settings.is_none() && this.join.is_none() && !this.asking_to_close {
+                        this.focus_active(window, cx);
+                    }
+                }
+                cx.notify();
+            }),
+            cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
+                if let HubEvent::Show(channel) = event {
+                    this.show(channel, window, cx);
+                }
+            }),
+            cx.observe_window_activation(window, |this, window, cx| this.report(window, cx)),
+            cx.on_release(|this, cx| {
+                let id = this.own_id;
+                this.hub.update(cx, |hub, _| hub.remove_viewer(id));
+            }),
+        ];
+        let mut this = Self {
+            hub: hub.clone(),
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 0,
+            focused: None,
+            side: None,
+            settings: None,
+            join: None,
+            asking_to_close: false,
+            focus: cx.focus_handle(),
+            dialog_focus: cx.focus_handle(),
+            signed_in: hub.read(cx).account().is_some(),
+            own_id: cx.entity_id(),
+            subscriptions,
+            pane_events: Vec::new(),
+        };
+        let layout = hub.read(cx).settings.workspace.clone();
+        this.build(&layout, window, cx);
+        this.focus_active(window, cx);
+        this
+    }
+
+    fn build(&mut self, layout: &Layout, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.clear();
+        self.pane_events.clear();
+        for tab in &layout.tabs {
+            let mut columns = Vec::new();
+            for column in &tab.columns {
+                let panes: Column =
+                    column.iter().filter_map(|login| self.pane(login, window, cx)).collect();
+                if !panes.is_empty() {
+                    columns.push(panes);
+                }
+            }
+            if !columns.is_empty() {
+                self.add_tab(columns);
+            }
+        }
+        self.active = layout.active.min(self.tabs.len().saturating_sub(1));
+    }
+
+    fn add_tab(&mut self, columns: Vec<Column>) {
+        self.next_id += 1;
+        self.tabs.push(TabView { id: self.next_id, columns });
+    }
+
+    fn pane(
+        &mut self,
+        login: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ChatPane>> {
+        let pane = ChatPane::open(login, false, window, cx)?;
+        let events = cx.subscribe_in(&pane, window, |this, pane, event, window, cx| match event {
+            PaneEvent::Focused => {
+                this.focused = Some(pane.entity_id());
+                let login = pane.read(cx).login.clone();
+                this.hub.update(cx, |hub, cx| hub.follow(&login, cx));
+                cx.notify();
+            }
+            PaneEvent::Close => this.close(pane.entity_id(), window, cx),
+            PaneEvent::PopOut => this.pop_out(pane.entity_id(), window, cx),
+            PaneEvent::SplitRight => {
+                this.focused = Some(pane.entity_id());
+                this.ask_to_join(Place::Right, window, cx);
+            }
+        });
+        self.pane_events.push((pane.entity_id(), events));
+        Some(pane)
+    }
+
+    fn tab(&self) -> Option<&TabView> {
+        self.tabs.get(self.active)
+    }
+
+    /// The focused chat, or else the first one in the current tab.
+    pub fn focused_pane(&self) -> Option<&Entity<ChatPane>> {
+        let tab = self.tab()?;
+        let focused = tab.panes().find(|p| Some(p.entity_id()) == self.focused);
+        focused.or_else(|| tab.panes().next())
+    }
+
+    fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.focused_pane().cloned() {
+            Some(pane) => {
+                self.focused = Some(pane.entity_id());
+                pane.update(cx, |pane, cx| pane.focus(window, cx));
+            }
+            None => self.focus.focus(window, cx),
+        }
+        self.report(window, cx);
+    }
+
+    /// Tells the hub what this window shows, for unread counts and notifications.
+    fn report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown: HashSet<String> = self
+            .tab()
+            .into_iter()
+            .flat_map(TabView::panes)
+            .map(|p| p.read(cx).login.clone())
+            .collect();
+        let (id, focused) = (self.own_id, window.is_window_active());
+        let current = self.focused_pane().map(|p| p.read(cx).login.clone());
+        self.hub.update(cx, |hub, cx| {
+            hub.set_viewer(id, shown, focused, cx);
+            if let Some(login) = current.filter(|_| focused) {
+                hub.follow(&login, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn layout(&self, cx: &App) -> Layout {
+        let logins = |c: &Column| c.iter().map(|p| p.read(cx).login.clone()).collect();
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|t| Tab { columns: t.columns.iter().map(logins).collect() })
+            .collect();
+        let popouts = self.hub.read(cx).settings.workspace.popouts.clone();
+        Layout { active: self.active, tabs, popouts }
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let layout = self.layout(cx);
+        self.hub.update(cx, |hub, cx| hub.set_workspace(layout, cx));
+        self.report(window, cx);
+    }
+
+    pub fn open(&mut self, login: &str, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        // The hub only runs chats that are in the layout, so add it there first.
+        self.hub.update(cx, |hub, cx| {
+            hub.change(cx, |s| {
+                s.workspace.tabs.push(Tab { columns: vec![vec![login.to_owned()]] });
+            });
+        });
+        let Some(pane) = self.pane(login, window, cx) else { return };
+        let id = pane.entity_id();
+        let at = self.focused_pane().map(|p| p.entity_id());
+        match (place, self.tabs.get_mut(self.active)) {
+            (Place::Right, Some(tab)) => {
+                let after =
+                    tab.columns.iter().position(|c| c.iter().any(|p| Some(p.entity_id()) == at));
+                tab.columns.insert(after.map_or(tab.columns.len(), |ix| ix + 1), vec![pane]);
+            }
+            (Place::Down, Some(tab)) => {
+                let columns = &mut tab.columns;
+                let ix = columns.iter().position(|c| c.iter().any(|p| Some(p.entity_id()) == at));
+                let column = &mut columns[ix.unwrap_or(0)];
+                let row = column.iter().position(|p| Some(p.entity_id()) == at);
+                column.insert(row.map_or(column.len(), |ix| ix + 1), pane);
+            }
+            _ => {
+                self.add_tab(vec![vec![pane]]);
+                self.active = self.tabs.len() - 1;
+            }
+        }
+        self.focused = Some(id);
+        self.save(window, cx);
+        self.focus_active(window, cx);
+    }
+
+    fn remove(&mut self, pane: EntityId) -> bool {
+        let before: usize = self.tabs.iter().map(|t| t.panes().count()).sum();
+        let current = self.tab().map(|t| t.id);
+        for tab in &mut self.tabs {
+            tab.columns.iter_mut().for_each(|c| c.retain(|p| p.entity_id() != pane));
+            tab.columns.retain(|c| !c.is_empty());
+        }
+        self.tabs.retain(|t| !t.columns.is_empty());
+        self.pane_events.retain(|(id, _)| *id != pane);
+        // Stay on the same tab, or its neighbor if it is gone.
+        let same = self.tabs.iter().position(|t| Some(t.id) == current);
+        self.active = same.unwrap_or(self.active.min(self.tabs.len().saturating_sub(1)));
+        before != self.tabs.iter().map(|t| t.panes().count()).sum::<usize>()
+    }
+
+    fn close(&mut self, pane: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remove(pane) {
+            self.save(window, cx);
+            self.focus_active(window, cx);
+        }
+    }
+
+    fn pop_out(&mut self, pane: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.tabs.iter().flat_map(TabView::panes).find(|p| p.entity_id() == pane);
+        let Some(login) = found.map(|p| p.read(cx).login.clone()) else { return };
+        self.remove(pane);
+        let mut layout = self.layout(cx);
+        if !layout.popouts.contains(&login) {
+            layout.popouts.push(login.clone());
+        }
+        // One step, so the chat never disconnects in between.
+        self.hub.update(cx, |hub, cx| hub.set_workspace(layout, cx));
+        self.focus_active(window, cx);
+        windows::open_popout(login, cx);
+    }
+
+    /// Goes to the tab with this chat, or opens it if it has none.
+    fn show(&mut self, login: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.tabs.iter().enumerate().find_map(|(ix, tab)| {
+            let pane = tab.panes().find(|p| p.read(cx).login == login)?;
+            Some((ix, pane.entity_id()))
+        });
+        if let Some((ix, pane)) = found {
+            self.focused = Some(pane);
+            self.go_to(ix, window, cx);
+        } else if !self.hub.read(cx).popouts.contains_key(login) {
+            self.open(login, Place::Tab, window, cx);
+        }
+    }
+
+    fn go_to(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix < self.tabs.len() {
+            self.active = ix;
+            self.save(window, cx);
+            self.focus_active(window, cx);
+        }
+    }
+
+    fn step(&mut self, by: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs.is_empty() {
+            self.go_to((self.active + by) % self.tabs.len(), window, cx);
+        }
+    }
+
+    fn move_tab(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if from < self.tabs.len() && to < self.tabs.len() && from != to {
+            let current = self.tab().map(|t| t.id);
+            let tab = self.tabs.remove(from);
+            self.tabs.insert(to, tab);
+            self.active = self.tabs.iter().position(|t| Some(t.id) == current).unwrap_or(0);
+            self.save(window, cx);
+        }
+    }
+
+    fn ask_to_join(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Channel name or link"));
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.subscriptions.truncate(4);
+        self.subscriptions.push(cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+            match event {
+                InputEvent::PressEnter { .. } => this.join(window, cx),
+                InputEvent::Change => {
+                    if let Some(join) = &mut this.join {
+                        join.problem = None;
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }
+        }));
+        self.join = Some(Join { place, input, problem: None });
+        cx.notify();
+    }
+
+    fn join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(join) = &mut self.join else { return };
+        match parse_channel(&join.input.read(cx).value()) {
+            Some(login) => {
+                let place = join.place;
+                self.join = None;
+                self.open(&login, place, window, cx);
+            }
+            None => {
+                join.problem = Some("That isn't a channel name");
+                cx.notify();
+            }
+        }
+    }
+
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.join = None;
+        self.settings = None;
+        self.asking_to_close = false;
+        self.focus_active(window, cx);
+    }
+
+    pub fn ask_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.asking_to_close = true;
+        self.dialog_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return self.dismiss(window, cx);
+        }
+        let view = cx.new(|cx| SettingsView::new(window, cx));
+        cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+            SettingsEvent::Close => this.dismiss(window, cx),
+            SettingsEvent::LoadLayout(name) => {
+                let Some(layout) = this.hub.read(cx).settings.layouts.get(name).cloned() else {
+                    return;
+                };
+                this.hub.update(cx, |hub, cx| hub.set_workspace(layout.clone(), cx));
+                this.build(&layout, window, cx);
+                windows::sync_popouts(cx);
+                this.dismiss(window, cx);
+            }
+        })
+        .detach();
+        self.settings = Some(view);
+        self.dialog_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_side(&mut self, side: Option<Side>, window: &mut Window, cx: &mut Context<Self>) {
+        self.side = side;
+        if self.side.is_none() {
+            self.focus_active(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn show_mentions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = matches!(self.side, Some(Side::Mentions(_)));
+        let side = (!open).then(|| Side::Mentions(cx.new(|_| MentionsPanel)));
+        self.toggle_side(side, window, cx);
+    }
+
+    pub fn show_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.side, Some(Side::Queue(_))) {
+            return self.toggle_side(None, window, cx);
+        }
+        let panel = cx.new(QueuePanel::new);
+        cx.subscribe_in(&panel, window, |this, _, event: &ShowUser, window, cx| {
+            this.show(&event.channel, window, cx);
+            if let Some(pane) = this.focused_pane().cloned() {
+                pane.update(cx, |pane, cx| pane.open_card(event.user.clone(), cx));
+            }
+        })
+        .detach();
+        panel.read(cx).focus.clone().focus(window, cx);
+        self.toggle_side(Some(Side::Queue(panel)), window, cx);
+    }
+
+    pub fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.side, Some(Side::Search(_))) {
+            return self.toggle_side(None, window, cx);
+        }
+        let channel = self.focused_pane().map(|p| p.read(cx).login.clone());
+        let panel = cx.new(|cx| SearchPanel::new(channel, window, cx));
+        panel.read(cx).text.clone().update(cx, |input, cx| input.focus(window, cx));
+        self.toggle_side(Some(Side::Search(panel)), window, cx);
+    }
+
+    /// Opens part of the UI for a screenshot. Only used together with the mock.
+    pub fn demo(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match what {
+            "queue" => self.show_queue(window, cx),
+            "mentions" => self.show_mentions(window, cx),
+            "search" => self.show_search(window, cx),
+            "join" => self.ask_to_join(Place::Right, window, cx),
+            "close" => self.ask_to_close(window, cx),
+            "watch" => {
+                if let Some(pane) = self.focused_pane().cloned() {
+                    pane.update(cx, |pane, cx| pane.watch(cx));
+                }
+            }
+            "signin" => self.hub.update(cx, |hub, cx| hub.start_sign_in(true, cx)),
+            "down" => self.open("bob", Place::Down, window, cx),
+            "popout" => {
+                let pane = self.focused_pane().map(|p| p.entity_id());
+                pane.into_iter().for_each(|id| self.pop_out(id, window, cx));
+            }
+            other => {
+                if let Some(section) = other.strip_prefix("settings") {
+                    self.show_settings(window, cx);
+                    if let Some(view) = &self.settings {
+                        view.update(cx, |view, _| view.demo(section.parse().unwrap_or(0)));
+                    }
+                } else if let Some(pane) = self.focused_pane().cloned() {
+                    pane.update(cx, |pane, cx| pane.demo(other, window, cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    // Drawing
+
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = ui::palette(cx);
+        let hub = self.hub.read(cx);
+        let mut tabs = Vec::new();
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            let on = ix == self.active;
+            let (mut unread, mut mentions) = (0, 0);
+            let mut names = Vec::new();
+            for pane in tab.panes() {
+                let login = pane.read(cx).login.clone();
+                if let Some(channel) = hub.channels.get(&login) {
+                    unread += channel.read(cx).unread;
+                    mentions += channel.read(cx).mentions;
+                }
+                names.push(login);
+            }
+            let label: SharedString = names.join(" + ").into();
+            let dragged = DraggedTab(ix, label.clone());
+            let (hover, drop) = (p.raised.opacity(0.6), p.accent.opacity(0.25));
+            let first = tab.panes().next().map(|p| p.entity_id());
+            tabs.push(
+                div()
+                    .id(("tab", tab.id))
+                    .group("tab")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(26.))
+                    .max_w(px(210.))
+                    .pl(px(11.))
+                    .pr(px(5.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .text_color(if on || unread > 0 { p.text } else { p.dim })
+                    .when(on, |d| d.bg(p.raised).font_weight(FontWeight::SEMIBOLD))
+                    .hover(move |s| s.bg(hover))
+                    .child(div().min_w(px(0.)).truncate().child(label))
+                    .when(mentions > 0, |d| {
+                        d.child(ui::count_badge(mentions, p.danger, p.background))
+                    })
+                    .when(mentions == 0 && unread > 0, |d| {
+                        d.child(div().flex_none().size(px(6.)).rounded(px(3.)).bg(p.accent))
+                    })
+                    .child(
+                        div()
+                            .id(("close-tab", tab.id))
+                            .flex_none()
+                            .p(px(2.))
+                            .rounded(px(4.))
+                            .opacity(0.)
+                            .group_hover("tab", |s| s.opacity(1.))
+                            .child(ui::icon("x", p.dim).size(px(12.)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                // A tab with several chats closes one at a time.
+                                if let Some(first) = first {
+                                    this.close(first, window, cx);
+                                }
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.go_to(ix, window, cx)))
+                    .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                    .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(drop))
+                    .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                        this.move_tab(dragged.0, ix, window, cx);
+                    })),
+            );
+        }
+        let (mentions, queued) = (hub.unread_mentions(cx), hub.queue.len());
+        let moderates = hub.account().is_some_and(|a| a.can_moderate());
+        let keys = |id: &str| {
+            let shortcut = SHORTCUTS.iter().find(|s| s.id == id).expect("known shortcut");
+            format!("{} ({})", shortcut.label, pretty(current(&hub.settings, shortcut)))
+        };
+        let tools = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .pr(px(6.))
+            .child(
+                ui::icon_button("search", "search", keys("search"), &p)
+                    .on_click(cx.listener(|this, _, window, cx| this.show_search(window, cx))),
+            )
+            .child(
+                ui::icon_button("mentions", "at-sign", keys("mentions"), &p)
+                    .when(mentions > 0, |d| {
+                        d.w_auto().px(px(5.)).gap(px(4.)).child(ui::count_badge(
+                            mentions,
+                            p.danger,
+                            p.background,
+                        ))
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.show_mentions(window, cx))),
+            )
+            .when(moderates, |d| {
+                d.child(
+                    ui::icon_button("queue", "shield", keys("mod_queue"), &p)
+                        .when(queued > 0, |d| {
+                            d.w_auto().px(px(5.)).gap(px(4.)).child(ui::count_badge(
+                                queued,
+                                p.warning,
+                                p.background,
+                            ))
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| this.show_queue(window, cx))),
+                )
+            })
+            .child(
+                ui::icon_button("settings", "settings", keys("settings"), &p)
+                    .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
+            );
+        TitleBar::new().h(px(40.)).child(
+            div()
+                .flex()
+                .items_center()
+                .size_full()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .id("tabs")
+                        .flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .overflow_x_scroll()
+                        .items_center()
+                        .gap(px(3.))
+                        .children(tabs)
+                        .child(ui::icon_button("add", "plus", keys("new_tab"), &p).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.ask_to_join(Place::Tab, window, cx)
+                            }),
+                        )),
+                )
+                .child(tools),
+        )
+    }
+
+    fn chats(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = ui::palette(cx);
+        let Some(tab) = self.tab() else {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::BOLD)
+                        .child("Which chat first?"),
+                )
+                .child(div().text_color(p.dim).child(
+                    "Reading works right away. Sign in under Settings when you want to write.",
+                ))
+                .child(ui::button("first", "Add a channel", Look::Primary, &p).h(px(32.)).on_click(
+                    cx.listener(|this, _, window, cx| this.ask_to_join(Place::Tab, window, cx)),
+                ))
+                .into_any_element();
+        };
+        let several = tab.panes().count() > 1;
+        let focused = self.focused_pane().map(|p| p.entity_id());
+        let cell = |pane: &Entity<ChatPane>| {
+            let on = several && Some(pane.entity_id()) == focused;
+            div()
+                .size_full()
+                .overflow_hidden()
+                .border_t_2()
+                .border_color(if on { p.accent } else { p.background })
+                .child(pane.clone())
+        };
+        let columns = tab.columns.iter().enumerate().map(|(ix, column)| {
+            let content = match column.as_slice() {
+                [only] => cell(only).into_any_element(),
+                many => v_resizable(("rows", tab.id * 100 + ix * 10 + many.len()))
+                    .children(many.iter().map(|pane| {
+                        resizable_panel().size_range(px(140.)..px(4000.)).child(cell(pane))
+                    }))
+                    .into_any_element(),
+            };
+            resizable_panel().size_range(px(200.)..px(6000.)).child(content)
+        });
+        let columns: Vec<_> = columns.collect();
+        // A new ID when the number of columns changes, so they share the space again.
+        h_resizable(("columns", tab.id * 100 + columns.len())).children(columns).into_any_element()
+    }
+
+    fn side_panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let p = ui::palette(cx);
+        let (title, panel) = match self.side.as_ref()? {
+            Side::Mentions(panel) => ("Mentions", panel.clone().into_any_element()),
+            Side::Queue(panel) => ("Mod queue", panel.clone().into_any_element()),
+            Side::Search(panel) => ("Chat logs", panel.clone().into_any_element()),
+        };
+        Some(
+            div()
+                .w(px(340.))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .bg(p.surface)
+                .border_l_1()
+                .border_color(p.border)
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_between()
+                        .h(px(36.))
+                        .pl(px(14.))
+                        .pr(px(5.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(title)
+                        .child(ui::icon_button("close-side", "x", "Close", &p).on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_side(None, window, cx)),
+                        )),
+                )
+                .child(div().flex_1().min_h(px(0.)).child(panel)),
+        )
+    }
+
+    fn dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = ui::palette(cx);
+        let card = || {
+            div()
+                .occlude()
+                .w(px(400.))
+                .p(px(18.))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.border)
+                .rounded(px(12.))
+                .shadow_lg()
+        };
+        let heading =
+            |text: &'static str| div().text_size(px(16.)).font_weight(FontWeight::BOLD).child(text);
+        let content = if self.asking_to_close {
+            let choose = |keep: bool| {
+                cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
+                    this.asking_to_close = false;
+                    this.hub.update(cx, |hub, cx| {
+                        hub.change(cx, |s| s.keep_running_in_background = Some(keep));
+                    });
+                    if keep { window.remove_window() } else { cx.quit() }
+                })
+            };
+            card()
+                .child(heading("Keep your chats running?"))
+                .child(div().text_color(p.dim).child(
+                    "They can stay connected with the window closed, so mentions still notify you and logs stay complete. You can change this in Settings.",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(ui::button("keep", "Keep running", Look::Primary, &p).on_click(choose(true)))
+                        .child(ui::button("quit", "Quit", Look::Plain, &p).on_click(choose(false))),
+                )
+                .into_any_element()
+        } else if let Some(view) = &self.settings {
+            view.clone().into_any_element()
+        } else if let Some(join) = &self.join {
+            let title = match join.place {
+                Place::Tab => "Open a chat",
+                Place::Right => "Open a chat to the right",
+                Place::Down => "Open a chat below",
+            };
+            card()
+                .child(heading(title))
+                .child(Input::new(&join.input))
+                .children(join.problem.map(|text| div().text_color(p.danger).child(text)))
+                .child(
+                    div().flex().child(
+                        ui::button("join", "Open", Look::Primary, &p)
+                            .on_click(cx.listener(|this, _, window, cx| this.join(window, cx))),
+                    ),
+                )
+                .into_any_element()
+        } else {
+            return None;
+        };
+        Some(
+            div()
+                .id("dimmed")
+                .key_context("Dialog")
+                .track_focus(&self.dialog_focus)
+                .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
+                .occlude()
+                .absolute()
+                .inset_0()
+                .p(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::black().opacity(0.45))
+                .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
+                // Clicks inside the dialog must not close it.
+                .child(
+                    div()
+                        .id("dialog")
+                        .max_h_full()
+                        .max_w_full()
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(content),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = ui::palette(cx);
+        let hub = self.hub.read(cx);
+        let problems = hub.problems.clone();
+        let banner = (!problems.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(10.))
+                .px(px(12.))
+                .py(px(6.))
+                .bg(p.warning.opacity(0.16))
+                .text_size(px(12.5))
+                .child(ui::icon("circle-alert", p.warning))
+                .child(div().flex_1().min_w(px(0.)).child(problems.join("  ")))
+                .child(ui::icon_button("ok", "x", "Hide", &p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.hub.update(cx, |hub, cx| {
+                            hub.problems.clear();
+                            cx.notify();
+                        });
+                    },
+                )))
+        });
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(p.background)
+            .text_color(p.text)
+            .text_size(px(13.5))
+            .key_context("Workspace")
+            .track_focus(&self.focus)
+            .on_action(
+                cx.listener(|this, _: &NewTab, window, cx| {
+                    this.ask_to_join(Place::Tab, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                this.ask_to_join(Place::Right, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
+                this.ask_to_join(Place::Down, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CloseChat, window, cx| {
+                if this.join.is_some() || this.settings.is_some() || this.asking_to_close {
+                    this.dismiss(window, cx);
+                } else if let Some(id) = this.focused_pane().map(|p| p.entity_id()) {
+                    this.close(id, window, cx);
+                } else {
+                    match this.hub.read(cx).settings.keep_running_in_background {
+                        Some(true) => window.remove_window(),
+                        Some(false) => cx.quit(),
+                        None => this.ask_to_close(window, cx),
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.step(this.tabs.len().saturating_sub(1), window, cx);
+            }))
+            .on_action(cx.listener(|this, go: &GoToTab, window, cx| this.go_to(go.0, window, cx)))
+            .on_action(cx.listener(|this, _: &PopOut, window, cx| {
+                if let Some(id) = this.focused_pane().map(|p| p.entity_id()) {
+                    this.pop_out(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &WatchStream, _, cx| {
+                if let Some(pane) = this.focused_pane().cloned() {
+                    pane.update(cx, |pane, cx| pane.watch(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ShowSearch, window, cx| this.show_search(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowMentions, window, cx| this.show_mentions(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowQueue, window, cx| this.show_queue(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowSettings, window, cx| this.show_settings(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SelectMessage, window, cx| {
+                if let Some(pane) = this.focused_pane().cloned() {
+                    pane.update(cx, |pane, cx| pane.toggle_target(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &UndoModeration, _, cx| {
+                this.hub.update(cx, |hub, cx| hub.undo_last(cx));
+            }))
+            .child(self.title_bar(cx))
+            .children(banner)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(div().flex_1().min_w(px(0.)).h_full().child(self.chats(cx)))
+                    .children(self.side_panel(cx)),
+            )
+            .children(self.dialog(cx))
+    }
+}

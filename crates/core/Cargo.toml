@@ -1,0 +1,22 @@
+[package]
+name = "chat_core"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23"
+dirs = "7"
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["webp", "gif", "png", "jpeg"] }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "form", "rustls", "http2"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+toml = "1"

@@ -1,0 +1,12 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/app", "crates/player", "crates/player_link", "crates/stress"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.1"
+
+[profile.release]
+debug = "line-tables-only"
+# Only this project's own code is rebuilt after an edit.
+incremental = true

@@ -1,0 +1,642 @@
+//! Drives the real interface with key presses, and checks what it asks the
+//! chat engine to do.
+
+use crate::{
+    Assets,
+    hub::{Hub, HubEvent, QueueItem, SignIn},
+    pane::ChatPane,
+    workspace::Workspace,
+};
+use chat_core::{
+    Command, Event, Message, Settings,
+    auth::{Account, CHAT_SCOPES, MOD_SCOPES},
+    badges::{Badge, BadgeIndex},
+    eventsub::{Held, ModEvent},
+    helix::{Channel, ModAction},
+    message::User,
+    settings::{Paths, Tab},
+};
+use gpui::{AppContext, Entity, KeyDownEvent, Keystroke, TestAppContext, VisualTestContext};
+use gpui_component::Root;
+use player_link::{FromPlayer, ToPlayer};
+use std::{cell::RefCell, collections::BTreeSet, fs, path::PathBuf, rc::Rc};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+
+struct App<'a> {
+    cx: &'a mut VisualTestContext,
+    hub: Entity<Hub>,
+    view: Entity<Workspace>,
+    sent: Rc<RefCell<Vec<Command>>>,
+    home: PathBuf,
+}
+
+/// The key the platform uses for shortcuts.
+const MAIN: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+
+fn start<'a>(name: &str, tabs: &[&[&str]], cx: &'a mut TestAppContext) -> App<'a> {
+    let home = std::env::temp_dir().join(format!("chat-ui-{name}-{}", std::process::id()));
+    fs::remove_dir_all(&home).ok();
+    let mut settings = Settings::default();
+    settings.workspace.tabs = tabs
+        .iter()
+        .map(|t| Tab { columns: t.iter().map(|c| vec![c.to_string()]).collect() })
+        .collect();
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let log = sent.clone();
+    let paths = Paths::under(&home);
+    let hub = cx.update(|cx| {
+        let _ = Assets;
+        gpui_component::init(cx);
+        Hub::install(paths, Ok(settings), Rc::new(move |c| log.borrow_mut().push(c)), cx)
+    });
+    let slot = Rc::new(RefCell::new(None));
+    let out = slot.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| Workspace::new(window, cx));
+        *out.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let view = slot.borrow_mut().take().unwrap();
+    App { cx, hub, view, sent, home }
+}
+
+impl App<'_> {
+    fn event(&mut self, event: Event) {
+        self.hub.update(self.cx, |hub, cx| hub.handle(vec![event], cx));
+        self.cx.run_until_parked();
+    }
+
+    fn sign_in(&mut self) {
+        let scopes = CHAT_SCOPES.iter().chain(MOD_SCOPES).map(|s| s.to_string()).collect();
+        self.event(Event::SignedIn(Account { id: "me".into(), login: "me".into(), scopes }));
+        let channels = vec![Channel { id: "77".into(), login: "ann".into() }];
+        self.event(Event::ModQueue(ModEvent::Reset { channels }));
+    }
+
+    fn say(&mut self, channel: &str, id: &str, login: &str, text: &str) {
+        let highlight = text.contains("@me");
+        let user = User { id: format!("id-{login}"), login: login.into(), name: login.into() };
+        let tokens = chat_core::tokenize(text, &[], |_| None);
+        let (id, text) = (id.to_owned(), text.to_owned());
+        let message = Message { id, user, text, tokens, highlight, ..Default::default() };
+        self.event(Event::Messages { channel: channel.into(), messages: vec![message] });
+    }
+
+    fn keys(&mut self, keys: &str) {
+        for key in keys.split(' ') {
+            self.draw();
+            self.cx.simulate_keystrokes(&key.replace("main", MAIN));
+            self.cx.run_until_parked();
+        }
+    }
+
+    /// A real window keeps drawing frames; a test window has to be told.
+    fn draw(&mut self) {
+        self.cx.update(|window, _| window.refresh());
+        self.cx.run_until_parked();
+    }
+
+    fn write(&mut self, text: &str) {
+        self.draw();
+        self.cx.simulate_input(text);
+        self.cx.run_until_parked();
+    }
+
+    fn moderated(&self) -> Vec<(String, ModAction)> {
+        let action = |c: &Command| match c {
+            Command::Moderate { channel, action, .. } => Some((channel.clone(), action.clone())),
+            _ => None,
+        };
+        self.sent.borrow_mut().drain(..).filter_map(|c| action(&c)).collect()
+    }
+
+    fn joined(&self) -> Vec<BTreeSet<String>> {
+        let set = |c: &Command| match c {
+            Command::SetChannels(set) => Some(set.clone()),
+            _ => None,
+        };
+        self.sent.borrow_mut().drain(..).filter_map(|c| set(&c)).collect()
+    }
+
+    fn pane(&mut self) -> Entity<ChatPane> {
+        self.view.read_with(self.cx, |v, _| v.focused_pane().cloned()).expect("a chat is open")
+    }
+
+    fn typed(&mut self) -> String {
+        let pane = self.pane();
+        pane.read_with(self.cx, |p, cx| p.input.read(cx).value().to_string())
+    }
+
+    fn tabs(&mut self) -> Vec<Vec<Vec<String>>> {
+        let tabs = self.hub.read_with(self.cx, |h, _| h.settings.workspace.tabs.clone());
+        tabs.into_iter().map(|t| t.columns).collect()
+    }
+
+    fn counts(&mut self, channel: &str) -> (usize, usize) {
+        self.hub.read_with(self.cx, |h, cx| {
+            let channel = h.channels[channel].read(cx);
+            (channel.unread, channel.mentions)
+        })
+    }
+}
+
+fn set(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
+
+fn ban(login: &str) -> ModAction {
+    ModAction::Ban { user_id: format!("id-{login}"), reason: String::new() }
+}
+
+fn timeout(login: &str, seconds: u32) -> ModAction {
+    ModAction::Timeout { user_id: format!("id-{login}"), seconds, reason: String::new() }
+}
+
+#[gpui::test]
+fn tabs_and_splits_open_move_and_close(cx: &mut TestAppContext) {
+    let mut app = start("tabs", &[], cx);
+    app.keys("main-t");
+    app.write("two words");
+    app.keys("enter");
+    assert!(app.tabs().is_empty(), "not a channel name");
+    app.keys("escape");
+
+    app.keys("main-t");
+    app.write("https://twitch.tv/Ann");
+    app.keys("enter");
+    assert_eq!(app.joined().last(), Some(&set(&["ann"])));
+    app.keys("main-d");
+    app.write("bob");
+    app.keys("enter");
+    app.keys("main-shift-d");
+    app.write("cid");
+    app.keys("enter");
+    assert_eq!(app.tabs(), [[vec!["ann".to_string()], vec!["bob".into(), "cid".into()]]]);
+
+    app.keys("main-t");
+    app.write("dee");
+    app.keys("enter");
+    assert_eq!(app.pane().read_with(app.cx, |p, _| p.login.clone()), "dee");
+    app.keys("main-1");
+    assert_ne!(app.pane().read_with(app.cx, |p, _| p.login.clone()), "dee");
+    app.keys("ctrl-tab");
+    assert_eq!(app.pane().read_with(app.cx, |p, _| p.login.clone()), "dee");
+
+    app.joined();
+    app.keys("main-w");
+    assert_eq!(app.joined(), [set(&["ann", "bob", "cid"])], "closing a chat leaves it");
+
+    // What was open comes back at the next start.
+    let saved = Settings::load(&Paths::under(&app.home).settings).unwrap();
+    assert_eq!(saved.workspace.tabs.len(), 1);
+    assert_eq!(saved.workspace.channels(), set(&["ann", "bob", "cid"]));
+}
+
+#[gpui::test]
+fn background_chats_count_and_mentions_wait(cx: &mut TestAppContext) {
+    let mut app = start("mentions", &[&["ann"], &["bob"], &["cid"]], cx);
+    app.hub.update(app.cx, |hub, cx| {
+        hub.change(cx, |s| s.channels.entry("cid".into()).or_default().muted = true);
+    });
+    app.say("ann", "1", "eve", "hi @me");
+    app.say("bob", "2", "eve", "hello");
+    app.say("bob", "3", "eve", "@me look");
+    app.say("cid", "4", "eve", "@me quiet please");
+    assert_eq!(app.counts("ann"), (0, 0), "it is on screen");
+    assert_eq!(app.counts("bob"), (2, 1));
+    assert_eq!(app.counts("cid"), (1, 0), "muted");
+    let inbox = app.hub.read_with(app.cx, |h, _| h.mentions.len());
+    assert_eq!(inbox, 3, "the inbox has them all");
+
+    // What a click on the notification does.
+    app.hub.update(app.cx, |_, cx| cx.emit(HubEvent::Show("bob".into())));
+    app.cx.run_until_parked();
+    assert_eq!(app.pane().read_with(app.cx, |p, _| p.login.clone()), "bob");
+    assert_eq!(app.counts("bob"), (0, 0));
+    app.say("ann", "5", "eve", "still here");
+    assert_eq!(app.counts("ann"), (1, 0));
+}
+
+#[gpui::test]
+fn moderating_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut app = start("target", &[&["ann"]], cx);
+    app.sign_in();
+    for (id, who) in [("1", "eve"), ("2", "rude"), ("3", "zed")] {
+        app.say("ann", id, who, "hello");
+    }
+    app.keys("main-j");
+    app.keys("up");
+    // New messages must not move the pick onto somebody else.
+    for i in 10..60 {
+        app.say("ann", &i.to_string(), "flood", "spam spam");
+    }
+    app.keys("3");
+    assert_eq!(app.moderated(), [("ann".into(), timeout("rude", 600))]);
+
+    app.keys("b x");
+    assert!(app.moderated().is_empty(), "any other key cancels a ban");
+    app.keys("b enter");
+    assert_eq!(app.moderated(), [("ann".into(), ban("rude"))]);
+    app.keys("d");
+    assert_eq!(app.moderated(), [("ann".into(), ModAction::Delete { message_id: "2".into() })]);
+
+    // A key that is held down repeats, but must act only once.
+    let keystroke = Keystroke::parse("1").unwrap();
+    app.cx.simulate_event(KeyDownEvent { keystroke, is_held: true, prefer_character_input: false });
+    assert!(app.moderated().is_empty());
+
+    // Undo needs Twitch to have confirmed the action.
+    app.event(Event::Done { channel: "ann".into(), action: ban("rude"), label: "Banned".into() });
+    app.keys("z");
+    assert_eq!(app.moderated(), [("ann".into(), ModAction::Unban { user_id: "id-rude".into() })]);
+    app.keys("z");
+    assert!(app.moderated().is_empty(), "nothing left to undo");
+
+    app.keys("down down up 1");
+    assert_eq!(app.moderated(), [("ann".into(), timeout("zed", 1))]);
+
+    app.keys("escape");
+    app.write("3b");
+    assert!(app.moderated().is_empty());
+    assert_eq!(app.typed(), "3b", "back to writing");
+}
+
+#[gpui::test]
+fn only_moderators_can_moderate(cx: &mut TestAppContext) {
+    let mut app = start("nomod", &[&["bob"]], cx);
+    app.sign_in();
+    app.say("bob", "1", "eve", "hello");
+    app.keys("main-j 1 b enter d");
+    assert!(app.moderated().is_empty());
+    app.keys("escape");
+    app.write("/ban eve");
+    app.keys("enter");
+    assert!(app.moderated().is_empty());
+}
+
+#[gpui::test]
+fn writing_replying_and_commands(cx: &mut TestAppContext) {
+    let mut app = start("writing", &[&["ann"]], cx);
+    app.sign_in();
+    app.say("ann", "1", "eve", "hello");
+    app.sent.borrow_mut().clear();
+    app.write("hi @ev");
+    app.keys("tab");
+    assert_eq!(app.typed(), "hi @eve ");
+    app.keys("enter");
+    app.keys("main-j r");
+    app.write("sure");
+    app.keys("enter");
+    let sent: Vec<_> = app
+        .sent
+        .borrow_mut()
+        .drain(..)
+        .filter_map(|c| match c {
+            Command::Send { channel, text, reply_to } => Some((channel, text, reply_to)),
+            _ => None,
+        })
+        .collect();
+    let expected = [
+        ("ann".to_string(), "hi @eve".to_string(), None),
+        ("ann".into(), "sure".into(), Some("1".to_string())),
+    ];
+    assert_eq!(sent, expected);
+    app.keys("up up");
+    assert_eq!(app.typed(), "hi @eve", "earlier messages come back");
+    app.keys("down down");
+    assert_eq!(app.typed(), "");
+
+    app.write("/timeout @Eve 2h being rude");
+    app.keys("enter");
+    let ModAction::Timeout { user_id, seconds, reason } = app.moderated().remove(0).1 else {
+        panic!("not a timeout")
+    };
+    assert_eq!((user_id.as_str(), seconds, reason.as_str()), ("id-eve", 7200, "being rude"));
+    for bad in ["/timeout eve 2x", "/ban nobody", "/nonsense", "/ban"] {
+        app.write(bad);
+        app.keys("enter");
+        assert!(app.sent.borrow().is_empty(), "{bad}");
+        assert_eq!(app.typed(), bad, "what was written stays");
+        let pane = app.pane();
+        pane.update_in(app.cx, |p, window, cx| {
+            p.input.update(cx, |i, cx| i.set_value("", window, cx));
+        });
+    }
+}
+
+#[gpui::test]
+fn the_mod_queue_works_across_channels(cx: &mut TestAppContext) {
+    let mut app = start("queue", &[&["ann"]], cx);
+    app.sign_in();
+    for (id, channel) in [("h1", "ann"), ("h2", "zoe"), ("h2", "zoe")] {
+        app.event(Event::ModQueue(ModEvent::Held(Held {
+            message_id: id.into(),
+            channel: Channel { id: format!("id-{channel}"), login: channel.into() },
+            user_id: "9".into(),
+            login: "eve".into(),
+            name: "Eve".into(),
+            text: "bad".into(),
+            reason: "spam".into(),
+        })));
+    }
+    app.sent.borrow_mut().clear();
+    let queue = |app: &mut App| -> Vec<String> {
+        app.hub
+            .read_with(app.cx, |h, _| h.queue.iter().map(|i: &QueueItem| i.id().into()).collect())
+    };
+    assert_eq!(queue(&mut app), ["h1", "h2"]);
+    app.keys("main-shift-u");
+    app.keys("down d");
+    let deny = ModAction::AutoMod { message_id: "h2".into(), allow: false };
+    // A channel that isn't open here still gets the action, by its ID.
+    let to = match app.sent.borrow().last() {
+        Some(Command::Moderate { channel_id, action, .. }) if *action == deny => channel_id.clone(),
+        _ => panic!("no decision was sent"),
+    };
+    assert_eq!(to.as_deref(), Some("id-zoe"));
+    assert_eq!(queue(&mut app), ["h1"]);
+
+    // Twitch refused: it must not silently vanish.
+    let (channel, text) = ("zoe".into(), "nope".into());
+    app.event(Event::Failed { channel, action: Some(deny), text });
+    assert_eq!(queue(&mut app), ["h1", "h2"]);
+    // Another moderator was faster.
+    app.event(Event::ModQueue(ModEvent::HeldResolved { message_id: "h1".into() }));
+    assert_eq!(queue(&mut app), ["h2"]);
+}
+
+#[gpui::test]
+fn settings_apply_save_and_survive_a_broken_file(cx: &mut TestAppContext) {
+    let mut app = start("settings", &[&["ann"], &["bob"]], cx);
+    let file = Paths::under(&app.home).settings;
+    app.hub.update(app.cx, |hub, cx| {
+        hub.change(cx, |s| {
+            s.appearance.theme = "Light".into();
+            s.shortcuts.insert("next_tab".into(), "f6".into());
+        });
+    });
+    assert!(!app.hub.read_with(app.cx, |h, _| h.palette.dark));
+    app.keys("f6");
+    assert_eq!(app.pane().read_with(app.cx, |p, _| p.login.clone()), "bob");
+    app.keys("ctrl-tab");
+    assert_eq!(app.pane().read_with(app.cx, |p, _| p.login.clone()), "bob", "the old key is off");
+
+    // Edited by hand, first badly and then well.
+    let later = |n| std::time::SystemTime::now() + std::time::Duration::from_secs(n);
+    let edit = |text: &str, n| {
+        fs::write(&file, text).unwrap();
+        fs::File::options().write(true).open(&file).unwrap().set_modified(later(n)).unwrap();
+    };
+    edit("this is [not toml", 5);
+    app.hub.update(app.cx, |hub, cx| hub.reload_if_changed(cx));
+    app.hub.update(app.cx, |hub, cx| hub.change(cx, |s| s.logs.enabled = false));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "this is [not toml", "never overwritten");
+    assert!(!app.hub.read_with(app.cx, |h, _| h.problems.is_empty()));
+    edit("[appearance]\ntheme = \"Dusk\"\nfont_size = 20.0", 10);
+    app.hub.update(app.cx, |hub, cx| hub.reload_if_changed(cx));
+    let (theme, tabs) =
+        app.hub.read_with(app.cx, |h, _| (h.palette.name.clone(), h.settings.workspace.tabs.len()));
+    assert_eq!((theme.as_str(), tabs), ("Dusk", 2), "open chats stay open");
+}
+
+#[gpui::test]
+fn badge_pictures_replace_the_labels(cx: &mut TestAppContext) {
+    let mut app = start("badges", &[&["ann"]], cx);
+    app.sign_in();
+    let user = User { id: "9".into(), login: "eve".into(), name: "Eve".into() };
+    let badges = vec![Badge("moderator/1".into()), Badge("bits/100".into())];
+    let message = Message { id: "1".into(), user, badges, text: "hi".into(), ..Default::default() };
+    app.event(Event::Messages { channel: "ann".into(), messages: vec![message] });
+    app.draw();
+    let asked = |app: &App| -> Vec<String> {
+        app.sent
+            .borrow()
+            .iter()
+            .filter_map(|c| match c {
+                Command::LoadImage { url, .. } => Some(url.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(asked(&app).is_empty(), "only text labels so far");
+
+    let version = |id: &str, picture: &str| serde_json::json!([{"id": id, "title": id, "image_url_2x": picture, "image_url_4x": picture}]);
+    let answer = serde_json::json!({"data": [
+        {"set_id": "moderator", "versions": version("1", "sword")},
+        {"set_id": "bits", "versions": version("100", "gem")},
+    ]});
+    let index = std::sync::Arc::new(BadgeIndex::parse(&answer));
+    app.event(Event::Badges { channel: "ann".into(), index });
+    app.draw();
+    assert_eq!(asked(&app), ["sword", "gem"], "a message already on screen gets its pictures");
+}
+
+#[gpui::test]
+fn dialogs_take_the_keyboard(cx: &mut TestAppContext) {
+    let mut app = start("dialogs", &[&["ann"]], cx);
+    app.sign_in();
+    app.keys("main-,");
+    app.write("secret");
+    assert_eq!(app.typed(), "", "typing in settings must not end up in chat");
+    app.keys("escape");
+    app.write("hello");
+    assert_eq!(app.typed(), "hello");
+    app.event(Event::SignedOut { reason: None });
+    assert!(app.hub.read_with(app.cx, |h, _| h.sign_in == SignIn::Out));
+    app.keys("main-t");
+    app.write("bob");
+    app.keys("enter");
+    assert_eq!(app.tabs().len(), 2, "shortcuts work signed out too");
+}
+
+#[gpui::test]
+fn popping_out_never_disconnects(cx: &mut TestAppContext) {
+    let mut app = start("popout", &[&["ann", "bob"]], cx);
+    app.joined();
+    app.keys("main-shift-o");
+    assert!(app.joined().is_empty(), "the set of channels did not change");
+    let layout = app.hub.read_with(app.cx, |h, _| h.settings.workspace.clone());
+    assert_eq!((layout.popouts.len(), layout.tabs[0].columns.len()), (1, 1));
+    let windows = app.cx.update(|_, cx| cx.windows().len());
+    assert_eq!(windows, 2);
+}
+
+#[gpui::test]
+fn chats_keep_running_with_the_window_closed(cx: &mut TestAppContext) {
+    let mut app = start("background", &[&["ann"]], cx);
+    app.sign_in();
+    app.hub.update(app.cx, |hub, cx| {
+        hub.change(cx, |s| s.keep_running_in_background = Some(true));
+    });
+    app.joined();
+    let App { cx, hub, view, sent, .. } = app;
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert!(cx.cx.update(|cx| cx.windows().is_empty()));
+    let left = sent.borrow().iter().any(|c| matches!(c, Command::SetChannels(_)));
+    assert!(!left, "still in the chat");
+
+    let user = User { id: "9".into(), login: "eve".into(), name: "Eve".into() };
+    let message =
+        Message { id: "1".into(), user, text: "@me".into(), highlight: true, ..Default::default() };
+    let event = Event::Messages { channel: "ann".into(), messages: vec![message] };
+    cx.cx.update(|cx| hub.update(cx, |hub, cx| hub.handle(vec![event], cx)));
+    let counts = cx.cx.update(|cx| {
+        let channel = hub.read(cx).channels["ann"].read(cx);
+        (channel.unread, channel.mentions)
+    });
+    assert_eq!(counts, (1, 1), "nobody is looking, so it counts");
+
+    cx.cx.update(crate::windows::open_main);
+    cx.run_until_parked();
+    assert_eq!(cx.cx.update(|cx| cx.windows().len()), 1, "and it opens again");
+}
+
+/// Stands in for the player's process: what it was told, and a way to answer.
+#[derive(Clone, Default)]
+struct FakePlayer {
+    told: Rc<RefCell<Vec<u8>>>,
+    says: Rc<RefCell<Option<UnboundedSender<FromPlayer>>>>,
+    starts: Rc<RefCell<u32>>,
+}
+
+impl std::io::Write for FakePlayer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.told.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl FakePlayer {
+    fn install(app: &mut App) -> Self {
+        let player = Self::default();
+        let fake = player.clone();
+        app.hub.update(app.cx, |hub, _| {
+            hub.player.start = Rc::new(move || {
+                let (tx, rx) = unbounded_channel();
+                *fake.says.borrow_mut() = Some(tx);
+                *fake.starts.borrow_mut() += 1;
+                Ok((Box::new(fake.clone()), rx))
+            });
+        });
+        player
+    }
+
+    fn told(&self) -> Vec<ToPlayer> {
+        player_link::receive(&std::mem::take(&mut *self.told.borrow_mut())[..]).collect()
+    }
+
+    fn says(&self, app: &mut App, message: FromPlayer) {
+        self.says.borrow().as_ref().unwrap().send(message).unwrap();
+        app.cx.run_until_parked();
+    }
+
+    fn closes(&self, app: &mut App) {
+        self.says.borrow_mut().take();
+        app.cx.run_until_parked();
+    }
+}
+
+fn watch(channel: &str) -> ToPlayer {
+    ToPlayer::Watch { channel: channel.into() }
+}
+
+fn showing(channel: &str) -> FromPlayer {
+    FromPlayer::Showing { channel: channel.into() }
+}
+
+#[gpui::test]
+fn the_player_opens_follows_and_closes(cx: &mut TestAppContext) {
+    let mut app = start("player", &[&["ann"], &["bob"]], cx);
+    let player = FakePlayer::install(&mut app);
+    app.keys("main-shift-p");
+    assert_eq!(player.told(), [watch("ann")]);
+    player.says(&mut app, showing("ann"));
+
+    // Going to another chat leaves the stream alone unless asked to follow.
+    app.keys("main-2");
+    assert!(player.told().is_empty());
+    app.hub.update(app.cx, |hub, cx| hub.change(cx, |s| s.player.follow = true));
+    app.keys("main-1");
+    assert!(player.told().is_empty(), "ann is already showing");
+    app.keys("main-2");
+    assert_eq!(player.told(), [ToPlayer::Follow { channel: "bob".into() }]);
+    player.says(&mut app, showing("bob"));
+
+    player.closes(&mut app);
+    assert!(app.hub.read_with(app.cx, |h, _| !h.player.is_open() && h.player.channel.is_none()));
+    app.keys("main-1");
+    assert!(player.told().is_empty(), "following never opens a closed player");
+    app.keys("main-shift-p");
+    assert_eq!(player.told(), [watch("ann")]);
+    assert_eq!(*player.starts.borrow(), 2);
+}
+
+#[gpui::test]
+fn one_sign_in_covers_chat_and_player(cx: &mut TestAppContext) {
+    let mut app = start("approve", &[&["ann"]], cx);
+    let player = FakePlayer::install(&mut app);
+    let url = "https://id.twitch.tv/oauth2/authorize?x=1".to_owned();
+    let ask = |app: &mut App| {
+        app.hub.update(app.cx, |hub, cx| hub.start_sign_in(false, cx));
+        app.sent.borrow_mut().clear();
+        app.event(Event::OpenBrowser(url.clone()));
+    };
+
+    ask(&mut app);
+    assert_eq!(player.told(), [ToPlayer::Approve { url: url.clone() }]);
+    player.says(&mut app, FromPlayer::SignedIn { yes: true });
+    app.sign_in();
+    assert_eq!(player.told(), [ToPlayer::ApproveDone]);
+    assert!(app.hub.read_with(app.cx, |h, _| h.player.signed_in));
+    player.closes(&mut app);
+    assert!(app.hub.read_with(app.cx, |h, _| h.account().is_some()), "closing later is harmless");
+
+    // Closing the window instead of approving gives up on signing in.
+    app.event(Event::SignedOut { reason: None });
+    ask(&mut app);
+    player.told();
+    player.closes(&mut app);
+    assert!(matches!(app.sent.borrow().last(), Some(Command::CancelSignIn)));
+    assert!(app.hub.read_with(app.cx, |h, _| h.sign_in == SignIn::Out));
+
+    // The user's own browser, by choice or because the player is missing.
+    app.hub.update(app.cx, |hub, cx| hub.change(cx, |s| s.player.approve_here = false));
+    ask(&mut app);
+    assert!(player.told().is_empty());
+    assert_eq!(app.cx.opened_url(), Some(url.clone()));
+    app.hub.update(app.cx, |hub, cx| {
+        hub.change(cx, |s| s.player.approve_here = true);
+        hub.player.start = Rc::new(|| anyhow::bail!("missing"));
+    });
+    ask(&mut app);
+    assert!(!app.hub.read_with(app.cx, |h, _| h.is_approving()));
+    app.hub.update(app.cx, |hub, cx| hub.watch("ann", cx));
+    assert_eq!(app.hub.read_with(app.cx, |h, _| h.player.problem.clone()), Some("missing".into()));
+}
+
+#[gpui::test]
+fn the_player_remembers_its_own_sign_in(cx: &mut TestAppContext) {
+    let mut app = start("player-account", &[&["ann"]], cx);
+    let player = FakePlayer::install(&mut app);
+    app.hub.update(app.cx, |hub, cx| hub.player_sign_in(cx));
+    assert_eq!(player.told(), [ToPlayer::SignIn]);
+    assert!(app.hub.read_with(app.cx, |h, _| h.player.signing_in));
+    player.says(&mut app, FromPlayer::SignedIn { yes: true });
+    player.closes(&mut app);
+    assert!(app.hub.read_with(app.cx, |h, _| h.player.signed_in && !h.player.signing_in));
+    app.hub.update(app.cx, |hub, cx| hub.player_sign_out(cx));
+    assert_eq!(player.told(), [ToPlayer::SignOut]);
+    player.says(&mut app, FromPlayer::SignedIn { yes: false });
+    assert!(app.hub.read_with(app.cx, |h, _| !h.player.signed_in));
+    // Only web links leave the player, whatever a page asks for.
+    player.says(&mut app, FromPlayer::Link { url: "file:///etc/passwd".into() });
+    assert_eq!(app.cx.opened_url(), None);
+}

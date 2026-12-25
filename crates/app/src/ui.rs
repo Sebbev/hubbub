@@ -1,0 +1,164 @@
+//! Small building blocks shared by every view.
+
+use crate::{hub::Hub, theme::Palette};
+use gpui::{
+    AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Svg, div,
+    prelude::FluentBuilder, px, svg,
+};
+use gpui_component::tooltip::Tooltip;
+
+pub fn palette(cx: &App) -> Palette {
+    Hub::global(cx).read(cx).palette.clone()
+}
+
+pub fn icon(name: &str, color: Hsla) -> Svg {
+    svg().path(format!("icons/{name}.svg")).size(px(15.)).flex_none().text_color(color)
+}
+
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    name: &str,
+    tooltip: impl Into<SharedString>,
+    p: &Palette,
+) -> Stateful<Div> {
+    let (hover, tooltip) = (p.raised, tooltip.into());
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(26.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .child(icon(name, p.dim))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Look {
+    Plain,
+    Primary,
+    Danger,
+}
+
+pub fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    look: Look,
+    p: &Palette,
+) -> Stateful<Div> {
+    let (background, text) = match look {
+        Look::Plain => (p.raised, p.text),
+        Look::Primary => (p.accent, p.background),
+        Look::Danger => (p.danger.opacity(0.18), p.danger),
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(26.))
+        .px(px(10.))
+        .rounded(px(6.))
+        .bg(background)
+        .text_color(text)
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.85))
+        .child(label.into())
+}
+
+/// A set of choices where one is picked.
+pub fn choices<T: PartialEq + Clone + 'static>(
+    id: &'static str,
+    options: impl IntoIterator<Item = (T, SharedString)>,
+    current: &T,
+    p: &Palette,
+    pick: impl Fn(T, &mut App) + Clone + 'static,
+) -> Div {
+    let current = current.clone();
+    let options = options.into_iter().enumerate().map(|(ix, (value, label))| {
+        let on = value == current;
+        let pick = pick.clone();
+        button((id, ix), label, if on { Look::Primary } else { Look::Plain }, p)
+            .on_click(move |_, _, cx| pick(value.clone(), cx))
+    });
+    div().flex().flex_wrap().gap(px(6.)).children(options)
+}
+
+/// "−  value  +"
+pub fn stepper(
+    id: &'static str,
+    value: impl Into<SharedString>,
+    p: &Palette,
+    step: impl Fn(f32, &mut App) + Clone + 'static,
+) -> Div {
+    let (down, up) = (step.clone(), step);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(button((id, 0usize), "−", Look::Plain, p).on_click(move |_, _, cx| down(-1., cx)))
+        .child(div().min_w(px(64.)).text_center().child(value.into()))
+        .child(button((id, 1usize), "+", Look::Plain, p).on_click(move |_, _, cx| up(1., cx)))
+}
+
+/// One line in the settings: what it is, an optional hint, and the control.
+pub fn setting(
+    label: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+    control: impl IntoElement,
+    p: &Palette,
+) -> Div {
+    let hint = hint.into();
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(16.))
+        .py(px(9.))
+        .border_b_1()
+        .border_color(p.border.opacity(0.6))
+        .child(div().flex_1().min_w(px(0.)).child(label.into()).when(!hint.is_empty(), |d| {
+            d.child(div().text_size(px(12.)).text_color(p.dim).child(hint))
+        }))
+        .child(div().flex_none().max_w(px(330.)).child(control))
+}
+
+pub fn empty(title: &'static str, hint: impl Into<SharedString>, p: &Palette) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(6.))
+        .px(px(20.))
+        .py(px(36.))
+        .text_center()
+        .child(div().font_weight(FontWeight::MEDIUM).child(title))
+        .child(div().text_size(px(12.5)).text_color(p.dim).child(hint.into()))
+        .into_any_element()
+}
+
+pub fn count_badge(count: usize, background: Hsla, text: Hsla) -> Div {
+    let label = if count > 99 { "99+".to_owned() } else { count.to_string() };
+    div()
+        .flex_none()
+        .px(px(5.))
+        .min_w(px(17.))
+        .h(px(16.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.))
+        .bg(background)
+        .text_color(text)
+        .text_size(px(10.5))
+        .font_weight(FontWeight::BOLD)
+        .child(label)
+}

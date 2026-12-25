@@ -1,0 +1,173 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod card;
+mod complete;
+mod hub;
+mod images;
+mod keys;
+mod pane;
+mod panels;
+mod player;
+mod row;
+mod settings_view;
+#[cfg(test)]
+mod tests;
+mod theme;
+mod tray;
+mod ui;
+mod windows;
+mod workspace;
+
+use chat_core::{
+    APP_ID, APP_NAME, Endpoints, Engine, Settings,
+    auth::{InMemory, Keychain, TokenStore, Tokens},
+    settings::Paths,
+};
+use gpui::{App, AssetSource, Menu, MenuItem, QuitMode, SharedString};
+use hub::{Hub, HubEvent};
+use std::{borrow::Cow, rc::Rc, sync::Arc, time::Duration};
+
+macro_rules! icons {
+    ($($name:literal)*) => {
+        &[$((concat!("icons/", $name, ".svg"), include_bytes!(concat!("../assets/icons/", $name, ".svg")))),*]
+    };
+}
+
+const ICONS: &[(&str, &[u8])] = icons!(
+    "plus" "x" "settings" "search" "at-sign" "shield" "columns-2" "external-link" "ellipsis"
+    "reply" "copy" "user" "bell-off" "undo-2" "circle-x" "circle-alert" "trash" "tv"
+);
+
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        Ok(ICONS.iter().find(|(name, _)| *name == path).map(|(_, data)| Cow::Borrowed(*data)))
+    }
+
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok(ICONS.iter().filter(|(n, _)| n.starts_with(path)).map(|(n, _)| (*n).into()).collect())
+    }
+}
+
+/// `CHAT_HOME` keeps everything in one folder and signs nobody in for good.
+/// `CHAT_MOCK` talks to a stand-in for Twitch on this computer.
+fn environment() -> (Paths, Endpoints, Arc<dyn TokenStore>) {
+    let paths = Paths::from_env();
+    if let Some(port) = std::env::var("CHAT_MOCK").ok().and_then(|p| p.parse().ok()) {
+        let tokens = Tokens { access: "good".into(), refresh: "once".into() };
+        return (paths, Endpoints::local_mock(port), Arc::new(InMemory::with(tokens)));
+    }
+    let store: Arc<dyn TokenStore> = if std::env::var_os("CHAT_HOME").is_some() {
+        Arc::new(InMemory::default())
+    } else {
+        Arc::new(Keychain)
+    };
+    (paths, Endpoints::default(), store)
+}
+
+fn main() {
+    let (paths, ends, store) = environment();
+    let loaded = Settings::load(&paths.settings);
+    let settings = loaded.as_ref().ok().cloned().unwrap_or_default();
+    let (engine, mut events) =
+        Engine::start(paths.clone(), settings, ends, store).expect("the chat engine starts");
+    let engine = Rc::new(engine);
+
+    let app = gpui_platform::application().with_assets(Assets).with_quit_mode(QuitMode::Explicit);
+    app.on_reopen(windows::open_main);
+    app.run(move |cx: &mut App| {
+        cx.set_app_identity(APP_ID, APP_NAME);
+        gpui_component::init(cx);
+        let commands = engine.clone();
+        let hub = Hub::install(paths, loaded, Rc::new(move |c| commands.send(c)), cx);
+
+        cx.spawn({
+            let hub = hub.clone();
+            async move |cx| {
+                while let Some(first) = events.recv().await {
+                    let mut batch = vec![first];
+                    while let Ok(event) = events.try_recv() {
+                        batch.push(event);
+                    }
+                    hub.update(cx, |hub, cx| hub.handle(batch, cx));
+                    // However fast chat is, one update per frame is enough.
+                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                }
+            }
+        })
+        .detach();
+        cx.spawn({
+            let hub = hub.clone();
+            async move |cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    hub.update(cx, |hub, cx| hub.reload_if_changed(cx));
+                }
+            }
+        })
+        .detach();
+
+        cx.on_system_notification_response(|response, cx| {
+            let channel = response.tag.to_string();
+            if !Hub::global(cx).read(cx).popouts.contains_key(&channel) {
+                windows::open_main(cx);
+            }
+            cx.defer(move |cx| {
+                Hub::global(cx).update(cx, |_, cx| cx.emit(HubEvent::Show(channel)));
+            });
+        });
+        cx.on_action(|_: &keys::Quit, cx| cx.quit());
+        cx.on_action(|_: &keys::OpenMain, cx| windows::open_main(cx));
+        cx.on_action(|_: &keys::ShowSettings, cx| windows::show_settings(cx));
+        cx.on_app_quit(move |_| {
+            engine.flush_logs();
+            async {}
+        })
+        .detach();
+        menus(cx);
+        tray::install(cx);
+        windows::open_main(cx);
+        windows::sync_popouts(cx);
+    });
+}
+
+fn menus(cx: &mut App) {
+    use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+    let edit = [
+        MenuItem::os_action("Undo", Undo, gpui::OsAction::Undo),
+        MenuItem::os_action("Redo", Redo, gpui::OsAction::Redo),
+        MenuItem::separator(),
+        MenuItem::os_action("Cut", Cut, gpui::OsAction::Cut),
+        MenuItem::os_action("Copy", Copy, gpui::OsAction::Copy),
+        MenuItem::os_action("Paste", Paste, gpui::OsAction::Paste),
+        MenuItem::os_action("Select All", SelectAll, gpui::OsAction::SelectAll),
+    ];
+    cx.set_menus([
+        Menu::new(APP_NAME).items([
+            MenuItem::action("Settings…", keys::ShowSettings),
+            MenuItem::separator(),
+            MenuItem::action("Quit", keys::Quit),
+        ]),
+        Menu::new("Chat").items([
+            MenuItem::action("New Tab", keys::NewTab),
+            MenuItem::action("Split Right", keys::SplitRight),
+            MenuItem::action("Split Down", keys::SplitDown),
+            MenuItem::action("Move to Its Own Window", keys::PopOut),
+            MenuItem::action("Watch Stream", keys::WatchStream),
+            MenuItem::separator(),
+            MenuItem::action("Close Chat", keys::CloseChat),
+        ]),
+        Menu::new("Edit").items(edit),
+        Menu::new("View").items([
+            MenuItem::action("Main Window", keys::OpenMain),
+            MenuItem::action("Mentions", keys::ShowMentions),
+            MenuItem::action("Chat Logs", keys::ShowSearch),
+            MenuItem::action("Mod Queue", keys::ShowQueue),
+        ]),
+        Menu::new("Moderate").items([
+            MenuItem::action("Pick a Message", keys::SelectMessage),
+            MenuItem::action("Undo Last Timeout or Ban", keys::UndoModeration),
+        ]),
+    ]);
+}

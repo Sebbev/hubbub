@@ -1,0 +1,215 @@
+//! Opening and closing windows. Chats don't belong to windows, so none of this
+//! affects connections.
+
+use crate::{
+    hub::{Hub, HubEvent},
+    keys::{CloseChat, SelectMessage, ShowSettings, UndoModeration, WatchStream},
+    pane::ChatPane,
+    ui,
+    workspace::Workspace,
+};
+use gpui::{
+    AnyWindowHandle, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Subscription, Window, WindowBounds, WindowOptions, div, px,
+    size,
+};
+use gpui_component::{Root, TitleBar};
+use std::collections::HashSet;
+
+fn options(width: f32, height: f32, title: &str, cx: &mut App) -> WindowOptions {
+    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+    let mut options = TitleBar::window_options();
+    if let Some(titlebar) = &mut options.titlebar {
+        titlebar.title = Some(title.to_owned().into());
+        titlebar.traffic_light_position = Some(gpui::point(px(12.), px(13.)));
+    }
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(300.), px(260.))),
+        // Chat usually sits beside a game or stream, so it must not slow down
+        // when another window has focus.
+        inactive_frame_interval: None,
+        ..options
+    }
+}
+
+/// Brings the main window forward, opening it if needed.
+pub fn open_main(cx: &mut App) {
+    let hub = Hub::global(cx);
+    cx.activate(true);
+    let existing = hub.read(cx).main_window;
+    if let Some(window) = existing
+        && window.update(cx, |_, window, _| window.activate_window()).is_ok()
+    {
+        return;
+    }
+    let options = options(1080., 760., chat_core::APP_NAME, cx);
+    let window = cx.open_window(options, |window, cx| {
+        let view = cx.new(|cx| Workspace::new(window, cx));
+        if let Ok(show) = std::env::var("CHAT_SHOW")
+            && std::env::var_os("CHAT_MOCK").is_some()
+        {
+            let view = view.downgrade();
+            window
+                .spawn(cx, async move |cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(8)).await;
+                    for what in show.split(',') {
+                        view.update_in(cx, |view, window, cx| view.demo(what, window, cx)).ok();
+                    }
+                })
+                .detach();
+        }
+        let weak = view.downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            match Hub::global(cx).read(cx).settings.keep_running_in_background {
+                Some(true) => true,
+                Some(false) => {
+                    cx.quit();
+                    true
+                }
+                None => weak.update(cx, |view, cx| view.ask_to_close(window, cx)).is_err(),
+            }
+        });
+        cx.new(|cx| Root::new(view, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let window: AnyWindowHandle = window.await?.into();
+        cx.update(|cx| hub.update(cx, |hub, _| hub.main_window = Some(window)));
+        anyhow::Ok(())
+    })
+    .detach();
+}
+
+struct PopOut {
+    pane: Entity<ChatPane>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl PopOut {
+    fn new(pane: Entity<ChatPane>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let login = pane.read(cx).login.clone();
+        let subscriptions = vec![
+            cx.observe_window_activation(window, |this, window, cx| this.report(window, cx)),
+            cx.subscribe_in(&Hub::global(cx), window, move |_, _, event, window, _| {
+                if *event == HubEvent::Show(login.clone()) {
+                    window.activate_window();
+                }
+            }),
+            cx.on_release({
+                let id = cx.entity_id();
+                move |_, cx| Hub::global(cx).update(cx, |hub, _| hub.remove_viewer(id))
+            }),
+        ];
+        let mut this = Self { pane, _subscriptions: subscriptions };
+        this.report(window, cx);
+        this.pane.update(cx, |pane, cx| pane.focus(window, cx));
+        this
+    }
+
+    fn report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = HashSet::from([self.pane.read(cx).login.clone()]);
+        let (id, focused) = (cx.entity_id(), window.is_window_active());
+        let login = self.pane.read(cx).login.clone();
+        Hub::global(cx).update(cx, |hub, cx| {
+            hub.set_viewer(id, shown, focused, cx);
+            if focused {
+                hub.follow(&login, cx);
+            }
+        });
+    }
+}
+
+impl Render for PopOut {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = ui::palette(cx);
+        let login = self.pane.read(cx).login.clone();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.background)
+            .key_context("PopOut")
+            .on_action(cx.listener(|this, _: &SelectMessage, window, cx| {
+                this.pane.update(cx, |pane, cx| pane.toggle_target(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &WatchStream, _, cx| {
+                this.pane.update(cx, |pane, cx| pane.watch(cx));
+            }))
+            .on_action(|_: &UndoModeration, _, cx| {
+                Hub::global(cx).update(cx, |hub, cx| hub.undo_last(cx));
+            })
+            .on_action(cx.listener(move |_, _: &CloseChat, window, cx| {
+                closed(&login, cx);
+                window.remove_window();
+            }))
+            .on_action(|_: &ShowSettings, _, cx| show_settings(cx))
+            .child(TitleBar::new().h(px(38.)))
+            .child(div().flex_1().min_h(px(0.)).child(self.pane.clone()))
+    }
+}
+
+/// Settings live in the main window.
+pub fn show_settings(cx: &mut App) {
+    open_main(cx);
+    cx.defer(|cx| {
+        if let Some(window) = Hub::global(cx).read(cx).main_window {
+            window
+                .update(cx, |_, window, cx| window.dispatch_action(Box::new(ShowSettings), cx))
+                .ok();
+        }
+    });
+}
+
+/// The user closed a pop-out, so it is no longer part of the layout.
+fn closed(login: &str, cx: &mut App) {
+    Hub::global(cx).update(cx, |hub, cx| {
+        hub.popouts.remove(login);
+        hub.change(cx, |s| s.workspace.popouts.retain(|l| l != login));
+    });
+}
+
+pub fn open_popout(login: String, cx: &mut App) {
+    let hub = Hub::global(cx);
+    if let Some(window) = hub.read(cx).popouts.get(&login).copied()
+        && window.update(cx, |_, window, _| window.activate_window()).is_ok()
+    {
+        return;
+    }
+    let options = options(400., 640., &login, cx);
+    let name = login.clone();
+    let window = cx.open_window(options, move |window, cx| {
+        let login = name.clone();
+        window.on_window_should_close(cx, move |_, cx| {
+            closed(&login, cx);
+            true
+        });
+        let pane = ChatPane::open(&name, true, window, cx).expect("pop-outs are in the layout");
+        let view = cx.new(|cx| PopOut::new(pane, window, cx));
+        cx.new(|cx| Root::new(view, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let window: AnyWindowHandle = window.await?.into();
+        cx.update(|cx| {
+            hub.update(cx, |hub, _| {
+                hub.popouts.insert(login, window);
+            })
+        });
+        anyhow::Ok(())
+    })
+    .detach();
+}
+
+/// Opens and closes pop-outs to match the layout, after loading another one.
+pub fn sync_popouts(cx: &mut App) {
+    let hub = Hub::global(cx);
+    let wanted = hub.read(cx).settings.workspace.popouts.clone();
+    let extra: Vec<_> = hub.update(cx, |hub, _| {
+        let extra: Vec<String> =
+            hub.popouts.keys().filter(|l| !wanted.contains(l)).cloned().collect();
+        extra.iter().filter_map(|l| hub.popouts.remove(l)).collect()
+    });
+    for window in extra {
+        window.update(cx, |_, window, _| window.remove_window()).ok();
+    }
+    wanted.into_iter().for_each(|login| open_popout(login, cx));
+}

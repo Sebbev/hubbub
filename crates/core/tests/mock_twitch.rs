@@ -1,0 +1,430 @@
+//! Runs the whole engine against a local stand-in for Twitch.
+
+use chat_core::{
+    Command, Endpoints, Engine, Event, Settings,
+    auth::{InMemory, Session, SignIn, TokenStore, Tokens},
+    badges::Badge,
+    eventsub::ModEvent,
+    helix::{Helix, ModAction},
+    logs,
+    settings::Paths,
+};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    sync::mpsc::UnboundedReceiver,
+    time::timeout,
+};
+use tokio_tungstenite::tungstenite::Message as Ws;
+
+type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// Answers the few API calls the app makes. Only the token "good" is valid.
+async fn http_mock(seen: Seen) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut data = Vec::new();
+                let mut chunk = [0; 4096];
+                let (head, body) = loop {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    data.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&data).into_owned();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                    let length = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_lowercase().strip_prefix("content-length: ")?.parse().ok()
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break (head.to_owned(), body.to_owned());
+                    }
+                };
+                let mut words = head.split_whitespace();
+                let call = format!("{} {}", words.next().unwrap(), words.next().unwrap());
+                let authorized = head.to_lowercase().contains("authorization: bearer good")
+                    || head.to_lowercase().contains("authorization: oauth good");
+                let (status, answer) = answer(&call, &body, authorized);
+                let body = serde_json::from_str(&body).unwrap_or(Value::String(body));
+                seen.lock().unwrap().push((format!("{status} {call}"), body));
+                let answer = answer.to_string();
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+                stream.write_all(response.as_bytes()).await.ok();
+            });
+        }
+    });
+    base
+}
+
+fn answer(call: &str, body: &str, authorized: bool) -> (u16, Value) {
+    if call.starts_with("POST /oauth2/token") {
+        let ok = body.contains("refresh_token=once") || body.contains("code=the-code");
+        let tokens = json!({"access_token": "good", "refresh_token": "next"});
+        return if ok { (200, tokens) } else { (400, json!({"message": "Invalid refresh token"})) };
+    }
+    if call.contains("/public/") {
+        let title = match (call.ends_with("/global"), call.ends_with("/channel?id=77")) {
+            (true, _) => "Subscriber",
+            (_, true) => "Public Frog",
+            _ => return (404, json!({"error": "none"})),
+        };
+        let version = json!({"id": "12", "title": title, "image_url_2x": "2", "image_url_4x": "4"});
+        return (200, json!([{"set_id": "subscriber", "versions": [version]}]));
+    }
+    if !authorized {
+        return (401, json!({"message": "invalid access token"}));
+    }
+    if call.starts_with("GET /oauth2/validate") {
+        let mut scopes = chat_core::auth::CHAT_SCOPES.to_vec();
+        scopes.extend(chat_core::auth::MOD_SCOPES);
+        return (200, json!({"login": "me", "user_id": "1", "scopes": scopes}));
+    }
+    if call.contains("/chat/badges") {
+        let title = match (call.contains("/global"), call.contains("broadcaster_id=77")) {
+            (true, _) => "Subscriber",
+            (_, true) => "Frog Club",
+            _ => panic!("unknown channel: {call}"),
+        };
+        let version = json!({"id": "12", "title": title, "image_url_2x": "2", "image_url_4x": "4"});
+        return (200, json!({"data": [{"set_id": "subscriber", "versions": [version]}]}));
+    }
+    if call.contains("/moderation/channels") {
+        return (200, json!({"data": [{"broadcaster_id": "77", "broadcaster_login": "ann"}]}));
+    }
+    if call.starts_with("GET") && call.contains("/moderation/unban_requests") {
+        let data = if call.contains("broadcaster_id=77") {
+            json!([{"id": "u1", "user_id": "5", "user_login": "sorry", "user_name": "Sorry", "text": "please"}])
+        } else {
+            json!([])
+        };
+        return (200, json!({"data": data}));
+    }
+    if call.starts_with("POST /helix/chat/messages") && body.contains("dropped") {
+        let reason = json!({"message": "Too similar"});
+        return (200, json!({"data": [{"is_sent": false, "drop_reason": reason}]}));
+    }
+    (200, json!({"data": [{"is_sent": true}]}))
+}
+
+/// Accepts one WebSocket at a time and lets `script` drive it.
+async fn ws_mock<F>(script: impl Fn(usize, WsServer) -> F + Send + 'static) -> String
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        for n in 0..100 {
+            let (stream, _) = listener.accept().await.unwrap();
+            if let Ok(socket) = tokio_tungstenite::accept_async(stream).await {
+                script(n, socket).await;
+            }
+        }
+    });
+    url
+}
+type WsServer = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+async fn until<T>(
+    rx: &mut UnboundedReceiver<Event>,
+    mut pick: impl FnMut(Event) -> Option<T>,
+) -> T {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(found) = pick(rx.recv().await.expect("engine stopped")) {
+                return found;
+            }
+        }
+    })
+    .await
+    .expect("expected event never came")
+}
+
+fn temp(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("chat-{name}-{}", std::process::id()))
+}
+
+#[test]
+fn the_engine_reads_sends_moderates_and_reconnects() {
+    let outside = tokio::runtime::Runtime::new().unwrap();
+    let seen = Seen::default();
+    let http = outside.block_on(http_mock(seen.clone()));
+    let irc = outside.block_on(ws_mock(|n, mut ws| async move {
+        while let Some(Ok(Ws::Text(text))) = ws.next().await {
+            if text.starts_with("NICK justinfan") {
+                ws.send(Ws::text(":tmi 001 x :Welcome\r\n")).await.unwrap();
+            } else if text.starts_with("JOIN") {
+                assert_eq!(text.as_str(), "JOIN #ann");
+                ws.send(Ws::text("@room-id=77 :tmi ROOMSTATE #ann\r\n")).await.unwrap();
+                if n == 0 {
+                    let chat = "@id=m1;user-id=9;display-name=Eve :eve!e@e PRIVMSG #ann :hey @me look\r\n\
+                                @id=m2;user-id=9;display-name=Eve :eve!e@e PRIVMSG #ann :spam\r\n\
+                                @target-msg-id=m2;login=eve :tmi CLEARMSG #ann :spam\r\n\
+                                @target-user-id=9;ban-duration=60 :tmi CLEARCHAT #ann :eve\r\n";
+                    ws.send(Ws::text(chat)).await.unwrap();
+                    // Wait a little, then drop the connection.
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    return;
+                }
+            }
+        }
+    }));
+    let eventsub = outside.block_on(ws_mock(|_, mut ws| async move {
+        let send = |kind: &str, payload: Value| {
+            Ws::text(json!({"metadata": {"message_type": kind}, "payload": payload}).to_string())
+        };
+        let session = json!({"session": {"id": "s1", "keepalive_timeout_seconds": 10}});
+        ws.send(send("session_welcome", session)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let event = json!({
+            "broadcaster_user_id": "77", "broadcaster_user_login": "ann", "message_id": "h1",
+            "user_id": "8", "user_login": "rude", "user_name": "Rude", "reason": "automod",
+            "message": {"text": "bad words"}, "automod": {"category": "aggression", "level": 2}
+        });
+        let held = json!({"subscription": {"type": "automod.message.hold"}, "event": event});
+        ws.send(send("notification", held)).await.unwrap();
+        while ws.next().await.is_some() {}
+    }));
+
+    let home = temp("engine");
+    let paths = Paths::under(&home);
+    let mut settings = Settings { client_id: "cid".into(), ..Default::default() };
+    settings.notify.keywords = vec!["lookout".into()];
+    let ends = Endpoints {
+        irc,
+        helix: format!("{http}/helix"),
+        id: format!("{http}/oauth2"),
+        eventsub,
+        public_badges: format!("{http}/public"),
+    };
+    // An expired access token, so start-up has to renew it.
+    let store = Arc::new(InMemory::with(Tokens { access: "old".into(), refresh: "once".into() }));
+    let (engine, mut rx) = Engine::start(paths.clone(), settings, ends, store.clone()).unwrap();
+
+    outside.block_on(async {
+        let account = until(&mut rx, |e| match e {
+            Event::SignedIn(account) => Some(account),
+            Event::SignedOut { reason } => panic!("{reason:?}"),
+            _ => None,
+        })
+        .await;
+        assert_eq!((account.login.as_str(), account.can_moderate()), ("me", true));
+        assert_eq!(store.load().unwrap(), Tokens { access: "good".into(), refresh: "next".into() });
+
+        // The mod queue: a request from while we were away, and a live hold.
+        let (mut held, mut request) = (None, None);
+        while held.is_none() || request.is_none() {
+            until(&mut rx, |e| match e {
+                Event::ModQueue(ModEvent::Held(h)) => {
+                    held = Some(h);
+                    Some(())
+                }
+                Event::ModQueue(ModEvent::UnbanRequested(r)) => {
+                    request = Some(r);
+                    Some(())
+                }
+                _ => None,
+            })
+            .await;
+        }
+        assert_eq!(held.unwrap().reason, "aggression, level 2");
+        assert_eq!(request.unwrap().channel.login, "ann");
+
+        engine.send(Command::SetChannels(BTreeSet::from(["ann".into()])));
+        let messages = until(&mut rx, |e| match e {
+            Event::Messages { messages, .. } => Some(messages),
+            _ => None,
+        })
+        .await;
+        assert_eq!(messages.len(), 2, "messages arrive before the deletion that follows them");
+        assert!(messages[0].highlight && !messages[1].highlight);
+        until(&mut rx, |e| {
+            matches!(e, Event::MessageDeleted { message_id, .. } if message_id == "m2")
+                .then_some(())
+        })
+        .await;
+        until(&mut rx, |e| matches!(e, Event::UserCleared { seconds: Some(60), .. }).then_some(()))
+            .await;
+
+        // The channel's own badge replaces Twitch's, whichever answer comes first.
+        let badge = Badge("subscriber/12".into());
+        until(&mut rx, |e| match e {
+            Event::Badges { channel, index } if channel == "ann" => {
+                (index.get(&badge)?.title == "Frog Club").then_some(())
+            }
+            _ => None,
+        })
+        .await;
+
+        // The mock hangs up; the engine must come back and say there is a gap.
+        until(&mut rx, |e| matches!(e, Event::Connection { connected: false }).then_some(())).await;
+        let gap = until(&mut rx, |e| match e {
+            Event::Messages { mut messages, .. } => messages.pop()?.system,
+            _ => None,
+        })
+        .await;
+        assert!(gap.contains("missing"));
+
+        let say = |text: &str| Command::Send {
+            channel: "ann".into(),
+            text: text.into(),
+            reply_to: Some("m1".into()),
+        };
+        engine.send(say("hello"));
+        engine.send(say("dropped"));
+        let failure = until(&mut rx, |e| match e {
+            Event::Failed { text, .. } => Some(text),
+            _ => None,
+        })
+        .await;
+        assert_eq!(failure, "Too similar");
+
+        let action =
+            ModAction::Timeout { user_id: "9".into(), seconds: 600, reason: "spam".into() };
+        engine.send(Command::Moderate {
+            channel: "ann".into(),
+            channel_id: None,
+            action,
+            label: "x".into(),
+        });
+        until(&mut rx, |e| matches!(e, Event::Done { .. }).then_some(())).await;
+
+        engine.send(Command::SignOut);
+        until(&mut rx, |e| matches!(e, Event::SignedOut { reason: None }).then_some(())).await;
+        assert!(store.load().is_none());
+        engine.send(say("signed out"));
+        until(&mut rx, |e| {
+            matches!(e, Event::Failed { text, .. } if text == "Sign in to do that").then_some(())
+        })
+        .await;
+    });
+
+    let seen = seen.lock().unwrap().clone();
+    let body = |call: &str| {
+        &seen.iter().find(|(c, _)| c.contains(call)).unwrap_or_else(|| panic!("no {call}")).1
+    };
+    let sent = body("POST /helix/chat/messages");
+    assert_eq!((&sent["broadcaster_id"], &sent["sender_id"]), (&json!("77"), &json!("1")));
+    assert_eq!(sent["reply_parent_message_id"], "m1");
+    let ban = body("POST /helix/moderation/bans?broadcaster_id=77&moderator_id=1");
+    assert_eq!(ban["data"], json!({"user_id": "9", "duration": 600, "reason": "spam"}));
+    assert!(!seen.iter().any(|(c, _)| c.contains("/public/")), "signed in, so Twitch is asked");
+    // Four event types for my own channel and for ann.
+    assert_eq!(seen.iter().filter(|(c, _)| c.contains("eventsub/subscriptions")).count(), 8);
+
+    engine.flush_logs();
+    let logged =
+        logs::search(&paths.logs, &logs::Query { limit: 10, ..Default::default() }).unwrap();
+    assert_eq!(logged.len(), 2);
+    assert!(logged.iter().all(|entry| entry.deleted), "both were removed by the timeout");
+    drop(engine);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[test]
+fn badges_have_pictures_without_signing_in() {
+    let outside = tokio::runtime::Runtime::new().unwrap();
+    let seen = Seen::default();
+    let http = outside.block_on(http_mock(seen.clone()));
+    let irc = outside.block_on(ws_mock(|_, mut ws| async move {
+        while let Some(Ok(Ws::Text(text))) = ws.next().await {
+            if text.starts_with("NICK") {
+                ws.send(Ws::text(":tmi 001 x :Welcome\r\n")).await.unwrap();
+            } else if text.starts_with("JOIN") {
+                let rooms = "@room-id=77 :tmi ROOMSTATE #ann\r\n@room-id=5 :tmi ROOMSTATE #bob\r\n";
+                ws.send(Ws::text(rooms)).await.unwrap();
+            }
+        }
+    }));
+    let ends = Endpoints {
+        irc,
+        helix: format!("{http}/helix"),
+        id: format!("{http}/oauth2"),
+        eventsub: "ws://127.0.0.1:1".into(),
+        public_badges: format!("{http}/public"),
+    };
+    let home = temp("public-badges");
+    let store = Arc::new(InMemory::default());
+    let (engine, mut rx) =
+        Engine::start(Paths::under(&home), Settings::default(), ends, store).unwrap();
+    engine.send(Command::SetChannels(BTreeSet::from(["ann".into(), "bob".into()])));
+    let badge = Badge("subscriber/12".into());
+    // Bob has none of his own, so Twitch's shared one stays.
+    let mut missing = vec![("ann", "Public Frog"), ("bob", "Subscriber")];
+    outside.block_on(async {
+        while !missing.is_empty() {
+            let (channel, title) = until(&mut rx, |e| match e {
+                Event::Badges { channel, index } => {
+                    Some((channel, index.get(&badge)?.title.clone()))
+                }
+                Event::ChannelProblem { text, .. } if text.contains("badges") => panic!("{text}"),
+                _ => None,
+            })
+            .await;
+            missing.retain(|m| *m != (channel.as_str(), title.as_str()));
+        }
+    });
+    assert!(!seen.lock().unwrap().iter().any(|(c, _)| c.contains("/helix/")));
+    drop(engine);
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn sign_in_only_accepts_the_answer_to_its_own_request() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let seen = Seen::default();
+    let base = http_mock(seen.clone()).await;
+    let ends = Endpoints { id: format!("{base}/oauth2"), ..Default::default() };
+    let http = chat_core::http_client();
+    assert!(SignIn::start(&ends, " ", &["a"], 0).await.is_err(), "needs a client ID");
+
+    let sign_in = SignIn::start(&ends, "cid", &["a", "b"], 0).await.unwrap();
+    let url = reqwest::Url::parse(&sign_in.url).unwrap();
+    let get = |key: &str| url.query_pairs().find(|(k, _)| k == key).unwrap().1.into_owned();
+    assert_eq!((get("scope").as_str(), get("code_challenge_method").as_str()), ("a b", "S256"));
+    let (redirect, state) = (get("redirect_uri").replace("localhost", "127.0.0.1"), get("state"));
+
+    let ends2 = ends.clone();
+    let http2 = http.clone();
+    let waiting = tokio::spawn(async move { sign_in.finish(&http2, &ends2, "cid").await });
+    let forged = http.get(format!("{redirect}/?code=evil&state=wrong")).send().await.unwrap();
+    assert_eq!(forged.status(), 404);
+    let page = http.get(format!("{redirect}/?code=the-code&state={state}")).send().await.unwrap();
+    assert!(page.text().await.unwrap().contains("Signed in"));
+    let tokens = waiting.await.unwrap().unwrap();
+    assert_eq!(tokens.access, "good");
+
+    let form = seen.lock().unwrap()[0].1.as_str().unwrap().to_owned();
+    assert!(form.contains("code_verifier=") && !form.contains("secret") && !form.contains("evil"));
+
+    // Expired for good: a clear message, not a loop.
+    let store = Arc::new(InMemory::default());
+    let dead = Tokens { access: "old".into(), refresh: "used".into() };
+    let error = Session::open(http.clone(), ends.clone(), "cid".into(), dead, store.clone())
+        .await
+        .err()
+        .unwrap();
+    assert!(format!("{error}").contains("sign in again"));
+
+    // A token that expires mid-session is renewed once and the call repeated.
+    let session = Session::open(http.clone(), ends, "cid".into(), tokens, store).await.unwrap();
+    let helix = Helix::new(http, format!("{base}/helix"), Arc::new(session));
+    assert_eq!(helix.moderated_channels().await.unwrap().len(), 2);
+}

@@ -1,0 +1,275 @@
+//! A busy fake Twitch on this computer, for trying sending and mod tools:
+//!   cargo run --example mock_twitch -- 7788 3     (port, messages per second)
+//!   CHAT_MOCK=7788 CHAT_HOME=/tmp/chat cargo run -p app
+
+use chat_core::sim::Rng;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::broadcast,
+    time::{interval, sleep},
+};
+use tokio_tungstenite::tungstenite::Message as Ws;
+
+/// Emotes are real ones, so pictures load from the providers.
+const LINES: [&str; 14] = [
+    "that was so clean Kappa",
+    "KEKW KEKW KEKW",
+    "@me did you see that play?",
+    "catJAM catJAM catJAM",
+    "anyone know the song name?",
+    "GG well played everyone",
+    "first time here, love the stream",
+    "no way he survives that monkaS",
+    "chat is this real",
+    "https://example.com/clip/123 look at this",
+    "LULW he actually did it",
+    "can we get some hype in the chat? let's go, let's go, let's go, this is the last round!",
+    "åh vad roligt, hej från Sverige",
+    "PepeLaugh he doesn't know",
+];
+const PEOPLE: [&str; 12] = [
+    "NightOwl",
+    "pixel_pia",
+    "MrBiscuit",
+    "sannaplays",
+    "TurboToast",
+    "quietfox",
+    "Lagspike",
+    "mod_maja",
+    "ByteBard",
+    "vip_viktor",
+    "GrumpyCat99",
+    "ZeroPing",
+];
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let port: u16 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(7788);
+    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+    println!("mock Twitch on 127.0.0.1:{port}");
+    let (chat, _) = broadcast::channel::<String>(4096);
+    let chat = Arc::new(chat);
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let chat = chat.clone();
+        tokio::spawn(async move {
+            let mut head = [0; 2048];
+            let n = stream.peek(&mut head).await.unwrap_or(0);
+            let head = String::from_utf8_lossy(&head[..n]).to_string();
+            if head.starts_with("GET /irc") {
+                irc(stream, chat).await;
+            } else if head.starts_with("GET /eventsub") {
+                eventsub(stream).await;
+            } else {
+                http(stream, chat).await;
+            }
+        });
+    }
+}
+
+fn chat_line(channel: &str, id: u64, who: usize, text: &str) -> String {
+    let name = PEOPLE[who];
+    let badges = match who {
+        7 => "moderator/1",
+        9 => "vip/1",
+        n if n % 3 == 0 => "subscriber/6",
+        _ => "",
+    };
+    let emotes = text.find("Kappa").map(|at| format!("25:{at}-{}", at + 4)).unwrap_or_default();
+    let login = name.to_lowercase();
+    format!(
+        "@badges={badges};color=;display-name={name};emotes={emotes};id={channel}-{id};\
+         tmi-sent-ts={};user-id={} :{login}!{login}@x PRIVMSG #{channel} :{text}\r\n",
+        chat_core::now_ms(),
+        100 + who
+    )
+}
+
+async fn irc(stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
+    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else { return };
+    let mut sent = chat.subscribe();
+    let mut channels: Vec<String> = Vec::new();
+    let mut rng = Rng::new(chat_core::now_ms() as u64);
+    let mut id = 0;
+    let rate: u64 = std::env::args().nth(2).and_then(|a| a.parse().ok()).unwrap_or(3);
+    let mut tick = interval(Duration::from_micros(1_000_000 / rate.max(1)));
+    loop {
+        tokio::select! {
+            frame = ws.next() => {
+                let Some(Ok(frame)) = frame else { return };
+                let Ws::Text(text) = frame else { continue };
+                if text.starts_with("NICK") {
+                    ws.send(Ws::text(":tmi 001 x :hi\r\n")).await.ok();
+                } else if let Some(list) = text.strip_prefix("JOIN ") {
+                    for name in list.split(',').map(|c| c.trim_start_matches('#').to_owned()) {
+                        // A real channel ID, so third-party emotes load.
+                        ws.send(Ws::text(format!("@room-id=71092938 :tmi ROOMSTATE #{name}\r\n"))).await.ok();
+                        channels.push(name);
+                    }
+                } else if let Some(list) = text.strip_prefix("PART #") {
+                    channels.retain(|c| c != list.trim());
+                }
+            }
+            Ok(line) = sent.recv() => { ws.send(Ws::text(line)).await.ok(); }
+            _ = tick.tick() => {
+                if channels.is_empty() { continue }
+                id += 1;
+                let channel = channels[rng.below(channels.len())].clone();
+                let line = chat_line(&channel, id, rng.below(PEOPLE.len()), LINES[rng.below(LINES.len())]);
+                ws.send(Ws::text(line)).await.ok();
+            }
+        }
+    }
+}
+
+async fn eventsub(stream: TcpStream) {
+    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else { return };
+    let frame = |kind: &str, payload: Value| {
+        Ws::text(json!({"metadata": {"message_type": kind}, "payload": payload}).to_string())
+    };
+    let session = json!({"session": {"id": "s", "keepalive_timeout_seconds": 10}});
+    ws.send(frame("session_welcome", session)).await.ok();
+    sleep(Duration::from_secs(1)).await;
+    let held = [
+        ("ann", "you are all so bad at this, uninstall", "aggression", 2),
+        ("me", "buy cheap followers at my site", "spam", 3),
+        ("ann", "what the f*** was that", "profanity", 1),
+    ];
+    for (i, (channel, text, category, level)) in held.into_iter().enumerate() {
+        let event = json!({
+            "broadcaster_user_id": channel, "broadcaster_user_login": channel,
+            "message_id": format!("held-{i}"), "user_id": format!("{}", 100 + i),
+            "user_login": PEOPLE[i].to_lowercase(), "user_name": PEOPLE[i], "reason": "automod",
+            "message": {"text": text}, "automod": {"category": category, "level": level}
+        });
+        let payload = json!({"subscription": {"type": "automod.message.hold"}, "event": event});
+        ws.send(frame("notification", payload)).await.ok();
+    }
+    loop {
+        sleep(Duration::from_secs(8)).await;
+        if ws.send(frame("session_keepalive", json!({}))).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn http(mut stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
+    let mut data = Vec::new();
+    let mut chunk = [0; 4096];
+    let (head, body) = loop {
+        let n = stream.read(&mut chunk).await.unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        data.extend_from_slice(&chunk[..n]);
+        let text = String::from_utf8_lossy(&data).into_owned();
+        let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+        let length = head
+            .lines()
+            .find_map(|l| l.to_lowercase().strip_prefix("content-length: ")?.parse().ok())
+            .unwrap_or(0);
+        if body.len() >= length {
+            break (head.to_owned(), body.to_owned());
+        }
+    };
+    let call = head.lines().next().unwrap_or_default().to_owned();
+    if !call.contains("/validate") {
+        println!("{call} {body}");
+    }
+    let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let mut data = json!([]);
+    let mut answer = None;
+    if call.contains("/oauth2/authorize") {
+        // The approval page: a button that goes back to the app.
+        let address = call.split_whitespace().nth(1).unwrap_or_default();
+        let url = reqwest::Url::parse(&format!("http://localhost{address}")).unwrap();
+        let get = |key: &str| {
+            url.query_pairs()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default()
+        };
+        let page = format!(
+            "<!doctype html><title>Approve</title><body style='background:white;color:black;font:20px system-ui;margin:4em'>\
+             <p>Stand-in for Twitch's approval page.<p><a id=yes href='{}/?code=good&state={}'>\
+             Authorize</a><script>setTimeout(() => document.getElementById('yes').click(), 4000)\
+             </script>",
+            get("redirect_uri"),
+            get("state")
+        );
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{page}",
+            page.len()
+        );
+        stream.write_all(response.as_bytes()).await.ok();
+        return;
+    }
+    if call.contains("/oauth2/token") {
+        answer = Some(json!({"access_token": "good", "refresh_token": "once"}));
+    } else if call.contains("/oauth2/validate") {
+        let scopes: Vec<_> =
+            chat_core::auth::CHAT_SCOPES.iter().chain(chat_core::auth::MOD_SCOPES).collect();
+        answer = Some(json!({"login": "me", "user_id": "me", "scopes": scopes}));
+    } else if call.contains("/chat/badges/global") {
+        let badge = |set: &str, id: &str, title: &str, picture: &str| {
+            let url = |size| format!("https://static-cdn.jtvnw.net/badges/v1/{picture}/{size}");
+            json!({"set_id": set, "versions": [
+                {"id": id, "title": title, "image_url_2x": url(2), "image_url_4x": url(3)}]})
+        };
+        data = json!([
+            badge("moderator", "1", "Moderator", "3267646d-33f0-4b17-b3df-f923a41db1d0"),
+            badge("vip", "1", "VIP", "b817aba4-fad8-49e2-b88a-7cc744dfa6ec"),
+            badge("subscriber", "6", "Subscriber", "5d9f2208-5dd8-11e7-8513-2ff4adfae661"),
+            badge("broadcaster", "1", "Broadcaster", "5527c58c-fb7d-422d-b71b-f309dcb85cc1"),
+        ]);
+    } else if call.contains("/moderation/channels") {
+        data = json!([{"broadcaster_id": "ann", "broadcaster_login": "ann"},
+                      {"broadcaster_id": "bob", "broadcaster_login": "bob"}]);
+    } else if call.starts_with("GET") && call.contains("unban_requests") && call.contains("=ann") {
+        data = json!([{"id": "u1", "user_id": "105", "user_login": "quietfox",
+                       "user_name": "quietfox", "text": "I'm sorry about yesterday, can I come back?"}]);
+    } else if call.starts_with("POST") && call.contains("/chat/messages") {
+        let text = body["message"].as_str().unwrap_or_default();
+        let now = chat_core::now_ms();
+        for channel in ["ann", "bob", "me"] {
+            let line = format!(
+                "@badges=moderator/1;color=#8FB8FF;display-name=me;id=own-{now}-{channel};\
+                 tmi-sent-ts={now};user-id=me :me!me@x PRIVMSG #{channel} :{text}\r\n"
+            );
+            chat.send(line).ok();
+        }
+        data = json!([{"is_sent": true}]);
+    } else if call.starts_with("POST") && call.contains("/moderation/bans") {
+        let user = &body["data"];
+        let id = user["user_id"].as_str().unwrap_or_default();
+        let login = id
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| PEOPLE.get(n.checked_sub(100)?))
+            .map_or(id.to_owned(), |n| n.to_lowercase());
+        let duration =
+            user["duration"].as_u64().map(|d| format!("ban-duration={d};")).unwrap_or_default();
+        for channel in ["ann", "bob", "me"] {
+            let line =
+                format!("@{duration}target-user-id={id} :tmi CLEARCHAT #{channel} :{login}\r\n");
+            chat.send(line).ok();
+        }
+    } else if call.starts_with("DELETE") && call.contains("/moderation/chat") {
+        let id =
+            call.split("message_id=").nth(1).and_then(|s| s.split([' ', '&']).next()).unwrap_or("");
+        for channel in ["ann", "bob", "me"] {
+            chat.send(format!("@target-msg-id={id} :tmi CLEARMSG #{channel} :x\r\n")).ok();
+        }
+    }
+    let answer = answer.unwrap_or(json!({"data": data})).to_string();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+        answer.len()
+    );
+    stream.write_all(response.as_bytes()).await.ok();
+}
