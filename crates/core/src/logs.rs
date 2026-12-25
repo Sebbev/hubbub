@@ -1,9 +1,71 @@
 //! Local chat history in SQLite. Nothing here ever leaves the machine.
 
-use crate::Message;
+use crate::{
+    Emote, Message, Token,
+    badges::Badge,
+    emotes::Provider,
+    irc::default_color,
+    message::{Kind, Reply, User},
+    tokenize,
+};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::{fs, path::Path, sync::mpsc, thread, time::Duration};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    sync::{Arc, mpsc},
+    thread,
+    time::Duration,
+};
+
+/// What it takes to show a logged message the way it first looked.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Details {
+    color: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    badges: Vec<String>,
+    /// Twitch's own emotes, name to id. Those from others are looked up by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    emotes: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "is_default")]
+    kind: Kind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply: Option<Reply>,
+    #[serde(skip_serializing_if = "is_default")]
+    first: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    highlight: bool,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+impl Details {
+    fn of(message: &Message) -> Self {
+        let emotes = message.tokens.iter().filter_map(|token| match token {
+            Token::Emote(e) if e.provider == Provider::Twitch => {
+                Some((e.name.clone(), e.id.clone()))
+            }
+            _ => None,
+        });
+        Self {
+            color: message.color,
+            badges: message.badges.iter().map(|b| b.0.clone()).collect(),
+            emotes: emotes.collect(),
+            kind: message.kind,
+            system: message.system.clone(),
+            reply: message.reply.clone(),
+            first: message.first_message,
+            highlight: message.highlight,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogEntry {
@@ -21,6 +83,7 @@ enum Write {
     Message { channel: String, message: Box<Message> },
     Deleted { message_id: String },
     UserCleared { channel: String, user_id: String, login: String, seconds: Option<u32> },
+    ChatCleared { channel: String },
     KeepDays(u32),
     Flush(mpsc::Sender<()>),
 }
@@ -36,8 +99,11 @@ impl LogWriter {
         let (tx, rx) = mpsc::channel::<Write>();
         thread::Builder::new().name("chat-logs".into()).spawn(move || {
             while let Ok(first) = rx.recv() {
+                // Nobody waits longer than needed for a flush.
+                if !matches!(first, Write::Flush(_)) {
+                    thread::sleep(Duration::from_millis(250));
+                }
                 let mut batch = vec![first];
-                thread::sleep(Duration::from_millis(250));
                 batch.extend(rx.try_iter());
                 if let Err(error) = write(&mut db, batch) {
                     eprintln!("chat log write failed: {error}");
@@ -62,6 +128,11 @@ impl LogWriter {
     pub fn user_cleared(&self, channel: &str, user_id: &str, login: &str, seconds: Option<u32>) {
         let (channel, user_id, login) = (channel.into(), user_id.into(), login.into());
         self.0.send(Write::UserCleared { channel, user_id, login, seconds }).ok();
+    }
+
+    /// A moderator emptied the whole chat.
+    pub fn chat_cleared(&self, channel: &str) {
+        self.0.send(Write::ChatCleared { channel: channel.into() }).ok();
     }
 
     pub fn keep_days(&self, days: u32) {
@@ -95,10 +166,12 @@ fn connect(path: &Path) -> Result<Connection> {
              name TEXT NOT NULL,
              text TEXT NOT NULL,
              at_ms INTEGER NOT NULL,
-             deleted INTEGER NOT NULL DEFAULT 0
+             deleted INTEGER NOT NULL DEFAULT 0,
+             details TEXT
          );
          CREATE INDEX IF NOT EXISTS by_user ON messages (channel, user_id, at_ms);
          CREATE INDEX IF NOT EXISTS by_login ON messages (login, at_ms);
+         CREATE INDEX IF NOT EXISTS by_channel ON messages (channel, at_ms);
          CREATE INDEX IF NOT EXISTS by_time ON messages (at_ms);
          CREATE TABLE IF NOT EXISTS punishments (
              channel TEXT NOT NULL,
@@ -117,6 +190,14 @@ fn connect(path: &Path) -> Result<Connection> {
                  VALUES ('delete', old.id, old.text);
          END;",
     )?;
+    // Older logs lack this column. Another connection may be adding it right now.
+    let has_details = |db: &Connection| db.prepare("SELECT details FROM messages LIMIT 0").is_ok();
+    if !has_details(&db)
+        && let Err(error) = db.execute("ALTER TABLE messages ADD COLUMN details TEXT", [])
+        && !has_details(&db)
+    {
+        return Err(error.into());
+    }
     Ok(db)
 }
 
@@ -137,8 +218,8 @@ fn write(db: &mut Connection, batch: Vec<Write>) -> Result<()> {
             Write::Message { channel, message: m } => {
                 tx.prepare_cached(
                     "INSERT OR IGNORE INTO messages
-                     (message_id, channel, user_id, login, name, text, at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                     (message_id, channel, user_id, login, name, text, at_ms, details)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 )?
                 .execute(params![
                     m.id,
@@ -147,7 +228,8 @@ fn write(db: &mut Connection, batch: Vec<Write>) -> Result<()> {
                     m.user.login,
                     m.user.name,
                     m.text,
-                    m.at_ms
+                    m.at_ms,
+                    serde_json::to_string(&Details::of(&m))?
                 ])?;
             }
             Write::Deleted { message_id } => {
@@ -164,6 +246,15 @@ fn write(db: &mut Connection, batch: Vec<Write>) -> Result<()> {
                      WHERE channel = ?1 AND user_id = ?2 AND at_ms > ?3",
                 )?
                 .execute(params![channel, user_id, since])?;
+            }
+            Write::ChatCleared { channel } => {
+                // 2 sets it apart from messages removed because of their author.
+                let since = crate::now_ms() - 3_600_000;
+                tx.prepare_cached(
+                    "UPDATE messages SET deleted = 2
+                     WHERE channel = ?1 AND at_ms > ?2 AND deleted = 0",
+                )?
+                .execute(params![channel, since])?;
             }
             Write::KeepDays(days) => prune(&tx, days)?,
             Write::Flush(done) => waiting.push(done),
@@ -220,6 +311,52 @@ pub fn search(path: &Path, query: &Query) -> Result<Vec<LogEntry>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// A channel's last messages, oldest first, and whether each was removed.
+pub fn history(
+    path: &Path,
+    channel: &str,
+    limit: usize,
+    lookup: impl Fn(&str) -> Option<Arc<Emote>>,
+) -> Result<Vec<(Message, bool)>> {
+    let db = connect(path)?;
+    let mut statement = db.prepare(
+        "SELECT message_id, user_id, login, name, text, at_ms, deleted, details
+         FROM messages WHERE channel = ?1 ORDER BY at_ms DESC, id DESC LIMIT ?2",
+    )?;
+    let rows = statement.query_map(params![channel, limit as i64], |row| {
+        let user = User { id: row.get(1)?, login: row.get(2)?, name: row.get(3)? };
+        let text: String = row.get(4)?;
+        let details: Option<String> = row.get(7)?;
+        let details = details.and_then(|d| serde_json::from_str::<Details>(&d).ok());
+        let d = details.unwrap_or_else(|| {
+            let color = default_color(if user.id.is_empty() { &user.login } else { &user.id });
+            Details { color, ..Default::default() }
+        });
+        let tokens = tokenize(&text, &[], |word| match d.emotes.get(word) {
+            Some(id) => Some(Arc::new(Emote::twitch(id, word))),
+            None => lookup(word),
+        });
+        let message = Message {
+            id: row.get(0)?,
+            user,
+            color: d.color,
+            badges: d.badges.into_iter().map(Badge).collect(),
+            text,
+            tokens,
+            at_ms: row.get(5)?,
+            kind: d.kind,
+            system: d.system,
+            reply: d.reply,
+            first_message: d.first,
+            highlight: d.highlight,
+        };
+        Ok((message, row.get(6)?))
+    })?;
+    let mut messages = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    messages.reverse();
+    Ok(messages)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UserStats {
     pub messages: u64,
@@ -233,7 +370,7 @@ pub fn user_stats(path: &Path, channel: &str, login: &str) -> Result<UserStats> 
     let db = connect(path)?;
     let stats = db
         .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(deleted), 0), MIN(at_ms)
+            "SELECT COUNT(*), COALESCE(SUM(deleted = 1), 0), MIN(at_ms)
              FROM messages WHERE channel = ?1 AND login = ?2",
             [channel, login],
             |row| {
@@ -259,7 +396,6 @@ pub fn user_stats(path: &Path, channel: &str, login: &str) -> Result<UserStats> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::User;
 
     fn message(id: &str, login: &str, text: &str, at_ms: i64) -> Message {
         let user = User { id: format!("id-{login}"), login: login.into(), name: login.into() };
@@ -306,6 +442,61 @@ mod tests {
         writer.keep_days(5);
         writer.flush();
         assert!(find(None, None, "ancient").is_empty());
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn history_looks_like_it_did_before() {
+        let dir = std::env::temp_dir().join(format!("chat-history-{}", std::process::id()));
+        let path = dir.join("logs.sqlite");
+        fs::create_dir_all(&dir).unwrap();
+        // A log from before messages kept their looks.
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE messages (id INTEGER PRIMARY KEY, message_id TEXT NOT NULL UNIQUE,
+                     channel TEXT NOT NULL, user_id TEXT NOT NULL, login TEXT NOT NULL,
+                     name TEXT NOT NULL, text TEXT NOT NULL, at_ms INTEGER NOT NULL,
+                     deleted INTEGER NOT NULL DEFAULT 0);
+                 INSERT INTO messages VALUES (1, 'old', 'ann', '9', 'eve', 'Eve', 'plain', 5, 1);",
+            )
+            .unwrap();
+        let writer = LogWriter::open(&path, 0).unwrap();
+        let now = crate::now_ms();
+        let full = Message {
+            color: 0x12_34_56,
+            badges: vec![Badge("vip/1".into())],
+            tokens: vec![Token::Emote(Arc::new(Emote::twitch("25", "Kappa")))],
+            kind: Kind::Action,
+            system: Some("Bob subscribed".into()),
+            reply: Some(Reply { message_id: "p".into(), user: "Ann".into(), text: "hi".into() }),
+            first_message: true,
+            highlight: true,
+            ..message("a", "bob", "Kappa catJAM", now - 2)
+        };
+        writer.message("ann", &full);
+        writer.message("ann", &message("b", "bob", "last", now - 1));
+        writer.message("zed", &message("c", "bob", "elsewhere", now));
+        writer.flush();
+
+        let cat = Arc::new(Emote::new(Provider::Bttv, "1", "catJAM", "u", "u"));
+        let load =
+            |limit| history(&path, "ann", limit, |w| (w == "catJAM").then(|| cat.clone())).unwrap();
+        let all = load(50);
+        let texts: Vec<_> = all.iter().map(|(m, _)| m.text.as_str()).collect();
+        assert_eq!(texts, ["plain", "Kappa catJAM", "last"], "oldest first, one channel");
+        assert!(all[0].1 && all[0].0.color == default_color("9"));
+        let (same, removed) = &all[1];
+        let tokens = vec![full.tokens[0].clone(), Token::Emote(cat.clone())];
+        assert_eq!(format!("{same:?}"), format!("{:?}", Message { tokens, ..full }));
+        assert!(!removed);
+        assert_eq!(load(1)[0].0.id, "b", "the newest are kept");
+
+        // Emptying the chat hides messages, but is not held against anyone.
+        writer.chat_cleared("ann");
+        writer.flush();
+        assert!(load(50).iter().all(|(_, removed)| *removed));
+        assert_eq!(user_stats(&path, "ann", "bob").unwrap().deleted, 0);
         fs::remove_dir_all(dir).ok();
     }
 }

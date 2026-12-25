@@ -143,7 +143,7 @@ fn unescape(value: &str) -> String {
 }
 
 /// People who never picked a color get a stable one.
-fn default_color(seed: &str) -> u32 {
+pub(crate) fn default_color(seed: &str) -> u32 {
     const COLORS: [u32; 10] = [
         0xff5c5c, 0x5c8dff, 0x3fbf6f, 0xd46a3a, 0x9acd32, 0xff7f50, 0x2e9e8f, 0xdaa520, 0xda70d6,
         0x5f9ea0,

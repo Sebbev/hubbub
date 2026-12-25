@@ -13,7 +13,7 @@ use crate::{
     helix::{Helix, ModAction},
     images::{self, Decoded},
     irc::{self, IrcEvent, Line},
-    logs::LogWriter,
+    logs::{self, LogWriter},
     mentions::Matcher,
     rules::Rules,
     settings::Paths,
@@ -68,6 +68,12 @@ pub enum Event {
     Messages {
         channel: String,
         messages: Vec<Message>,
+    },
+    /// What was logged before, oldest first, and whether each message was
+    /// removed. Comes before any new messages.
+    History {
+        channel: String,
+        messages: Vec<(Message, bool)>,
     },
     /// One message was removed by a moderator.
     MessageDeleted {
@@ -282,9 +288,11 @@ impl State {
         match command {
             Command::SetChannels(channels) => {
                 self.channels.retain(|name, _| channels.contains(name));
-                for name in &channels {
-                    self.channels.entry(name.clone()).or_default();
-                }
+                let new: Vec<_> =
+                    channels.iter().filter(|c| !self.channels.contains_key(*c)).cloned().collect();
+                // Before joining, so nothing new can arrive first.
+                tokio::task::block_in_place(|| self.load_history(&new));
+                self.channels.extend(new.into_iter().map(|name| (name, Channel::default())));
                 self.wanted.send_replace(channels);
             }
             Command::Settings(settings) => {
@@ -336,6 +344,21 @@ impl State {
                     self.load_badges(Some((channel.clone(), id.clone())));
                     self.load_channel(channel, id);
                 }
+            }
+        }
+    }
+
+    fn load_history(&self, channels: &[String]) {
+        let Some(logs) = &self.logs else { return };
+        if !channels.is_empty() {
+            logs.flush(); // A chat closed a moment ago may still be on its way to the disk.
+        }
+        for channel in channels.iter().filter(|c| self.settings.logs_channel(c)) {
+            let limit = self.settings.performance.history;
+            match logs::history(&self.paths.logs, channel, limit, |word| self.global.get(word)) {
+                Ok(messages) if messages.is_empty() => {}
+                Ok(messages) => self.emit(Event::History { channel: channel.clone(), messages }),
+                Err(error) => eprintln!("could not read the log of {channel}: {error:#}"),
             }
         }
     }
@@ -569,6 +592,9 @@ impl State {
             "CLEARCHAT" => {
                 self.publish(messages);
                 let Some(user_id) = line.tag("target-user-id").map(str::to_owned) else {
+                    if let Some(logs) = logs {
+                        logs.chat_cleared(&name);
+                    }
                     self.emit(Event::ChatCleared { channel: name });
                     return;
                 };

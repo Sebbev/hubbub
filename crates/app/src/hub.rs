@@ -5,7 +5,7 @@ use crate::{
     images::ImageStore,
     keys,
     player::Player,
-    row::{Row, RowStyle},
+    row::{self, Row, RowStyle},
     theme::{self, Palette},
 };
 use chat_core::{
@@ -559,6 +559,7 @@ impl Hub {
         match event {
             Event::Connection { connected } => self.connected = connected,
             Event::Messages { channel, messages } => self.messages(channel, messages, cx),
+            Event::History { channel, messages } => self.history(channel, messages, cx),
             Event::MessageDeleted { channel, message_id } => {
                 self.update_channel(&channel, cx, |c| {
                     if let Some((_, row)) = c.row(&message_id) {
@@ -678,6 +679,23 @@ impl Hub {
         if self.queue.iter().all(|i| i.id() != item.id()) {
             self.queue.push(item);
         }
+    }
+
+    /// Fills a chat that was just opened with what was logged before.
+    fn history(&self, login: String, messages: Vec<(Message, bool)>, cx: &mut Context<Self>) {
+        let Some((last, _)) = messages.last() else { return };
+        let line = format!(
+            "Saved messages, up to {}. Anything sent after that is missing here.",
+            row::local(last.at_ms, "%A %-d %B, %H:%M")
+        );
+        self.update_channel(&login, cx, |c| {
+            let (messages, removed): (Vec<_>, Vec<_>) = messages.into_iter().unzip();
+            c.push(messages);
+            for (row, removed) in c.log.iter().rev().zip(removed.into_iter().rev()) {
+                row.deleted.set(removed);
+            }
+            c.push(vec![Message::local(line)]);
+        });
     }
 
     fn messages(&mut self, login: String, messages: Vec<Message>, cx: &mut Context<Self>) {

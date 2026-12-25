@@ -454,7 +454,7 @@ impl SettingsView {
             ))
             .child(ui::setting(
                 "Keep chat logs",
-                "Saved on this computer only. Can be changed per channel.",
+                "Also brings back recent messages when you reopen. Saved on this computer only.",
                 self.toggle("logs", s.logs.enabled, |s, on| s.logs.enabled = on),
                 &p,
             ))

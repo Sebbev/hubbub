@@ -797,3 +797,27 @@ fn signing_in_takes_over_the_window_and_gives_it_back(cx: &mut TestAppContext) {
     assert!(problem.contains("no web view"));
     assert!(app.hub.read_with(app.cx, |h, _| !h.player.is_open()));
 }
+
+#[gpui::test]
+fn a_reopened_chat_shows_what_was_said_before(cx: &mut TestAppContext) {
+    let mut app = start("history", &[&["ann"]], cx);
+    let old = |id: &str, login: &str| {
+        let user = User { id: format!("id-{login}"), login: login.into(), name: login.into() };
+        let text = "hey @me".to_string();
+        Message { id: id.into(), user, text, highlight: true, at_ms: 1, ..Default::default() }
+    };
+    let messages = vec![(old("1", "eve"), true), (old("2", "bob"), false)];
+    app.event(Event::History { channel: "ann".into(), messages });
+    app.say("ann", "3", "zoe", "new");
+    let channel = app.hub.read_with(app.cx, |hub, _| hub.channels["ann"].clone());
+    channel.read_with(app.cx, |c, _| {
+        let rows: Vec<_> = c.log.iter().collect();
+        let ids: Vec<_> = rows.iter().map(|r| r.message.borrow().id.clone()).collect();
+        assert_eq!(ids, ["1", "2", "", "3"], "a line parts old from new");
+        let removed: Vec<_> = rows.iter().map(|r| r.deleted.get()).collect();
+        assert_eq!(removed, [true, false, false, false]);
+        assert!(c.people.contains_key("bob"), "names can be completed");
+        assert_eq!(c.mentions, 0, "old mentions are not news");
+    });
+    app.hub.read_with(app.cx, |hub, _| assert!(hub.mentions.is_empty()));
+}

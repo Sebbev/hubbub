@@ -309,6 +309,18 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         });
         until(&mut rx, |e| matches!(e, Event::Done { .. }).then_some(())).await;
 
+        // Opening a chat again brings back what was said, before anything new.
+        engine.send(Command::SetChannels(BTreeSet::new()));
+        engine.send(Command::SetChannels(BTreeSet::from(["ann".into()])));
+        let old = until(&mut rx, |e| match e {
+            Event::History { messages, .. } => Some(messages),
+            Event::Messages { .. } => panic!("history comes first"),
+            _ => None,
+        })
+        .await;
+        let old: Vec<_> = old.iter().map(|(m, gone)| (m.id.as_str(), m.highlight, *gone)).collect();
+        assert_eq!(old, [("m1", true, true), ("m2", false, true)]);
+
         engine.send(Command::SignOut);
         until(&mut rx, |e| matches!(e, Event::SignedOut { reason: None }).then_some(())).await;
         assert!(store.load().is_none());
