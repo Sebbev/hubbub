@@ -4,13 +4,13 @@ A native chat app for Twitch in Rust and [GPUI](https://www.gpui.rs).
 
 - `crates/core`: connections, emotes, badges, logs, sign-in and moderation. No UI, so mobile can use it later.
 - `crates/app`: the desktop app.
-- `crates/player`: Twitch's player in a window and process of its own, with its own saved sign-in.
-- `crates/player_link`: the messages between the app and the player.
+- `crates/player`: Twitch's web player with its own saved sign-in. On macOS the app shows it beside the chats; elsewhere it is a window and process of its own.
+- `crates/player_link`: how the player behaves in either place, and the messages between it and the app.
 - `crates/stress`: the frame-rate test from step 1.
 
 ## Run
 
-    cargo build --release -p player
+    cargo build --release -p player    # not needed on macOS
     cargo run --release -p app
 
 On macOS, build a real app instead. Notifications only work from there:

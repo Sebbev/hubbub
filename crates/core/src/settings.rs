@@ -129,13 +129,15 @@ impl Default for Logs {
 pub struct Player {
     /// Change the stream along with the chat. Off, since each change can start ads.
     pub follow: bool,
-    /// Approve the app in the player window, which signs both in at once.
+    /// Approve the app on a page in the player, which signs both in at once.
     pub approve_here: bool,
+    /// How much room the chats keep beside the stream, in points.
+    pub chat_width: f32,
 }
 
 impl Default for Player {
     fn default() -> Self {
-        Self { follow: false, approve_here: true }
+        Self { follow: false, approve_here: true, chat_width: 340. }
     }
 }
 

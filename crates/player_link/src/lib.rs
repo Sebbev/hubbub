@@ -1,6 +1,12 @@
-//! What the chat app and the player process say to each other: one JSON object
-//! per line, over the player's standard input and output. The player quits when
-//! its input closes, so it never outlives the app.
+//! What the chat app and the player say to each other, and how the player works
+//! whichever window it is in.
+//!
+//! A player in a process of its own gets one JSON object per line over its
+//! standard input and output. It quits when its input closes, so it never
+//! outlives the app.
+
+pub mod flow;
+pub mod session;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{

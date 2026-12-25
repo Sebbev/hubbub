@@ -6,6 +6,7 @@ use crate::{
     pane::{ChatPane, PaneEvent},
     panels::{MentionsPanel, QueuePanel, SearchPanel, ShowUser},
     settings_view::{SettingsEvent, SettingsView},
+    stage::{Stage, StageEvent},
     ui::{self, Look},
     windows,
 };
@@ -14,9 +15,10 @@ use chat_core::{
     settings::{Tab, Workspace as Layout},
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EntityId, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, DragMoveEvent, Entity, EntityId, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    prelude::FluentBuilder, px, size,
 };
 use gpui_component::{
     TitleBar,
@@ -67,6 +69,11 @@ pub struct Workspace {
     focused: Option<EntityId>,
     side: Option<Side>,
     settings: Option<Entity<SettingsView>>,
+    /// The stream next to the chats, if there is one.
+    stage: Option<(Entity<Stage>, Subscription)>,
+    /// How wide the chats are beside a stream.
+    chat_width: Pixels,
+    saving_width: Task<()>,
     join: Option<Join>,
     asking_to_close: bool,
     focus: FocusHandle,
@@ -96,16 +103,39 @@ impl Render for DraggedTab {
     }
 }
 
+/// The line between the stream and the chats.
+struct DraggedDivider;
+
+impl Render for DraggedDivider {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+const SIDE_PANEL: Pixels = px(340.);
+/// Twitch doesn't allow its player to be smaller than this.
+const MIN_STREAM: (Pixels, Pixels) = (px(400.), px(300.));
+const MIN_CHAT: (Pixels, Pixels) = (px(260.), px(180.));
+/// For each of several chats side by side.
+const MIN_COLUMN: Pixels = px(230.);
+
+/// The title bar moves the window with any press that nothing in it claims, and
+/// drops whatever else was being dragged.
+fn claim_press(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
+    window.prevent_default();
+}
+
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = Hub::global(cx);
         let subscriptions = vec![
             cx.observe_in(&hub, window, |this, hub, window, cx| {
+                this.take_dock(window, cx);
                 // The text field comes and goes with the account.
                 let signed_in = hub.read(cx).account().is_some();
                 if signed_in != this.signed_in {
                     this.signed_in = signed_in;
-                    if this.settings.is_none() && this.join.is_none() && !this.asking_to_close {
+                    if !this.has_dialog() {
                         this.focus_active(window, cx);
                     }
                 }
@@ -130,6 +160,9 @@ impl Workspace {
             focused: None,
             side: None,
             settings: None,
+            stage: None,
+            chat_width: px(hub.read(cx).settings.player.chat_width),
+            saving_width: Task::ready(()),
             join: None,
             asking_to_close: false,
             focus: cx.focus_handle(),
@@ -142,7 +175,95 @@ impl Workspace {
         let layout = hub.read(cx).settings.workspace.clone();
         this.build(&layout, window, cx);
         this.focus_active(window, cx);
+        this.take_dock(window, cx);
         this
+    }
+
+    /// Gives a player that was just started its place in this window.
+    fn take_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hub.read(cx).player.dock.is_none() {
+            return;
+        }
+        let (dock, open, path, channel) = self.hub.update(cx, |hub, _| {
+            let player = &mut hub.player;
+            let dock = player.dock.take().expect("just checked");
+            (dock, player.open_page.clone(), player.saved.clone(), player.channel.clone())
+        });
+        // One at a time, or both would be heard.
+        self.stage = None;
+        let (tell, pages) = tokio::sync::mpsc::unbounded_channel();
+        match open(&path, tell, window, cx) {
+            Ok(page) => {
+                let stage = cx.new(|cx| Stage::new(dock, page, pages, &path, cx));
+                let events =
+                    cx.subscribe_in(&stage, window, |this, stage, event, window, cx| match event {
+                        StageEvent::Over => {
+                            if this.stage.as_ref().is_some_and(|(s, _)| s == stage) {
+                                this.close_stage(window, cx);
+                            }
+                        }
+                        StageEvent::Front => this.bring_stage(window, cx),
+                    });
+                self.stage = Some((stage, events));
+            }
+            // Dropping the dock tells the hub that it closed.
+            Err(error) => self.hub.update(cx, |hub, cx| {
+                hub.player_failed(
+                    channel,
+                    format!("The player could not be opened: {error:#}"),
+                    cx,
+                );
+            }),
+        }
+        cx.notify();
+    }
+
+    fn close_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stage = None;
+        if !self.has_dialog() {
+            self.focus_active(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn bring_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((stage, _)) = &self.stage else { return };
+        let stage = stage.clone();
+        window.activate_window();
+        if stage.read(cx).is_signing_in() {
+            // Often started from the settings, which would be in the way.
+            self.dismiss(window, cx);
+            stage.update(cx, |stage, cx| stage.focus_page(window, cx));
+        }
+        let (now, least) = (window.viewport_size(), size(MIN_STREAM.0, px(620.)));
+        if !window.is_fullscreen() && (now.width < least.width || now.height < least.height) {
+            window.resize(now.max(&least));
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn leave_stage(&self, cx: &mut Context<Self>) {
+        let (stage, _) = self.stage.as_ref().expect("the player is open");
+        stage.update(cx, |stage, cx| stage.leave(cx));
+    }
+
+    fn has_dialog(&self) -> bool {
+        self.settings.is_some() || self.join.is_some() || self.asking_to_close
+    }
+
+    fn drag_divider(&mut self, to: Pixels, cx: &mut Context<Self>) {
+        self.chat_width = to;
+        // Written once the hand has come to rest.
+        self.saving_width = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+            this.update(cx, |this, cx| {
+                let width = this.chat_width.into();
+                this.hub.update(cx, |hub, cx| hub.change(cx, |s| s.player.chat_width = width));
+            })
+            .ok();
+        });
+        cx.notify();
     }
 
     fn build(&mut self, layout: &Layout, window: &mut Window, cx: &mut Context<Self>) {
@@ -483,6 +604,7 @@ impl Workspace {
                     pane.update(cx, |pane, cx| pane.watch(cx));
                 }
             }
+            "narrow" => window.resize(size(px(520.), px(800.))),
             "signin" => self.hub.update(cx, |hub, cx| hub.start_sign_in(true, cx)),
             "down" => self.open("bob", Place::Down, window, cx),
             "popout" => {
@@ -528,6 +650,7 @@ impl Workspace {
             tabs.push(
                 div()
                     .id(("tab", tab.id))
+                    .debug_selector(move || format!("tab-{ix}"))
                     .group("tab")
                     .flex()
                     .items_center()
@@ -566,6 +689,7 @@ impl Workspace {
                                 }
                             })),
                     )
+                    .on_mouse_down(MouseButton::Left, claim_press)
                     .on_click(cx.listener(move |this, _, window, cx| this.go_to(ix, window, cx)))
                     .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                     .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(drop))
@@ -581,6 +705,7 @@ impl Workspace {
             format!("{} ({})", shortcut.label, pretty(current(&hub.settings, shortcut)))
         };
         let tools = div()
+            .on_mouse_down(MouseButton::Left, claim_press)
             .flex()
             .flex_none()
             .items_center()
@@ -634,11 +759,13 @@ impl Workspace {
                         .items_center()
                         .gap(px(3.))
                         .children(tabs)
-                        .child(ui::icon_button("add", "plus", keys("new_tab"), &p).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.ask_to_join(Place::Tab, window, cx)
-                            }),
-                        )),
+                        .child(
+                            ui::icon_button("add", "plus", keys("new_tab"), &p)
+                                .on_mouse_down(MouseButton::Left, claim_press)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.ask_to_join(Place::Tab, window, cx)
+                                })),
+                        ),
                 )
                 .child(tools),
         )
@@ -695,6 +822,68 @@ impl Workspace {
         h_resizable(("columns", tab.id * 100 + columns.len())).children(columns).into_any_element()
     }
 
+    /// The chats, and the stream beside them or above them if there is one.
+    fn content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let stage = self.stage.as_ref().map(|(stage, _)| stage);
+        let Some(stage) = stage.filter(|s| s.read(cx).is_visible()) else {
+            return self.chats(cx);
+        };
+        if stage.read(cx).is_signing_in() {
+            return stage.clone().into_any_element();
+        }
+        let p = ui::palette(cx);
+        let view = window.viewport_size();
+        let side = if self.side.is_some() { SIDE_PANEL } else { px(0.) };
+        let room = view.width - side;
+        let columns = self.tab().map_or(1, |t| t.columns.len());
+        let least = MIN_CHAT.0.max(MIN_COLUMN * columns as f32);
+        if room < MIN_STREAM.0 + least {
+            // The bar above the video adds 34, the title bar 40.
+            let height = (room * 9. / 16. + px(34.))
+                .min(view.height - px(40.) - MIN_CHAT.1)
+                .max(MIN_STREAM.1);
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().flex_none().w_full().h(height).child(stage.clone()))
+                .child(div().flex_1().min_h(px(0.)).child(self.chats(cx)))
+                .into_any_element();
+        }
+        let widest = room - MIN_STREAM.0;
+        let width = self.chat_width.min(widest).max(least);
+        let accent = p.accent;
+        div()
+            .size_full()
+            .flex()
+            .on_drag_move(cx.listener(move |this, drag: &DragMoveEvent<DraggedDivider>, _, cx| {
+                let to = drag.bounds.right() - drag.event.position.x;
+                this.drag_divider(to.min(widest).max(least), cx);
+            }))
+            .child(div().flex_1().min_w(px(0.)).h_full().child(stage.clone()))
+            .child(
+                div()
+                    .id("divider")
+                    .debug_selector(|| "divider".into())
+                    .flex_none()
+                    .w(px(5.))
+                    .h_full()
+                    .bg(p.border)
+                    .cursor_col_resize()
+                    .hover(move |s| s.bg(accent))
+                    .on_drag(DraggedDivider, |_, _, _, cx| cx.new(|_| DraggedDivider)),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "chats".into())
+                    .flex_none()
+                    .w(width)
+                    .h_full()
+                    .child(self.chats(cx)),
+            )
+            .into_any_element()
+    }
+
     fn side_panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let p = ui::palette(cx);
         let (title, panel) = match self.side.as_ref()? {
@@ -704,7 +893,7 @@ impl Workspace {
         };
         Some(
             div()
-                .w(px(340.))
+                .w(SIDE_PANEL)
                 .flex_none()
                 .flex()
                 .flex_col()
@@ -812,6 +1001,7 @@ impl Workspace {
                 .child(
                     div()
                         .id("dialog")
+                        .debug_selector(|| "dialog".into())
                         .max_h_full()
                         .max_w_full()
                         .on_click(|_, _, cx| cx.stop_propagation())
@@ -823,7 +1013,7 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = ui::palette(cx);
         let hub = self.hub.read(cx);
         let problems = hub.problems.clone();
@@ -870,7 +1060,7 @@ impl Render for Workspace {
                 this.ask_to_join(Place::Down, window, cx)
             }))
             .on_action(cx.listener(|this, _: &CloseChat, window, cx| {
-                if this.join.is_some() || this.settings.is_some() || this.asking_to_close {
+                if this.has_dialog() {
                     this.dismiss(window, cx);
                 } else if let Some(id) = this.focused_pane().map(|p| p.entity_id()) {
                     this.close(id, window, cx);
@@ -920,7 +1110,7 @@ impl Render for Workspace {
                     .flex()
                     .flex_1()
                     .min_h(px(0.))
-                    .child(div().flex_1().min_w(px(0.)).h_full().child(self.chats(cx)))
+                    .child(div().flex_1().min_w(px(0.)).h_full().child(self.content(window, cx)))
                     .children(self.side_panel(cx)),
             )
             .children(self.dialog(cx))

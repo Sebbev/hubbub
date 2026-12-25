@@ -117,7 +117,7 @@ fn answer(call: &str, body: &str, authorized: bool) -> (u16, Value) {
         return (200, json!({"data": data}));
     }
     if call.starts_with("POST /helix/chat/messages") && body.contains("dropped") {
-        let reason = json!({"code": "msg_duplicate", "message": "Too similar"});
+        let reason = json!({"code": "followers_only_mode", "message": "Not yet."});
         return (200, json!({"data": [{"is_sent": false, "drop_reason": reason}]}));
     }
     (200, json!({"data": [{"is_sent": true}]}))
@@ -296,7 +296,7 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         .await;
         assert_eq!(
             failure,
-            "Too similar (msg_duplicate) Only people who have followed for 1 day can write here."
+            "Not yet. Only people who have followed for 1 day can write here. (followers_only_mode)"
         );
 
         let action =

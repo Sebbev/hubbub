@@ -10,6 +10,7 @@ mod panels;
 mod player;
 mod row;
 mod settings_view;
+mod stage;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -35,7 +36,7 @@ macro_rules! icons {
 
 const ICONS: &[(&str, &[u8])] = icons!(
     "plus" "x" "settings" "search" "at-sign" "shield" "columns-2" "external-link" "ellipsis"
-    "reply" "copy" "user" "bell-off" "undo-2" "circle-x" "circle-alert" "trash" "tv"
+    "reply" "copy" "user" "bell-off" "undo-2" "circle-x" "circle-alert" "trash" "tv" "rotate-cw"
 );
 
 pub struct Assets;

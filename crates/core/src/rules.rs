@@ -35,29 +35,32 @@ impl Rules {
         }
     }
 
-    /// Whole sentences, or nothing if anyone can write anything.
-    pub fn describe(&self) -> String {
-        let mut rules = Vec::new();
-        match self.followers {
-            Some(0) => rules.push("Only followers can write here.".into()),
-            Some(m) => {
-                rules.push(format!("Only people who have followed for {} can write here.", span(m)))
-            }
-            None => {}
-        }
-        if self.subscribers {
-            rules.push("Only subscribers can write here.".into());
-        }
-        if self.emotes {
-            rules.push("Only emotes are allowed.".into());
-        }
-        if self.unique {
-            rules.push("Messages can't repeat earlier ones.".into());
-        }
-        if self.slow > 0 {
-            rules.push(format!("Slow mode: one message every {} seconds.", self.slow));
-        }
-        rules.join(" ")
+    /// What to tell someone whose message Twitch turned down. Twitch's own words
+    /// can be vague, but a rule is only named if the code is about that rule:
+    /// having rules doesn't mean they were the reason.
+    pub fn explain(&self, code: &str, message: &str) -> String {
+        let about = |words: &[&str]| words.iter().any(|w| code.contains(w));
+        let more = if about(&["rejected"]) {
+            Some("It was held back by a filter, or for the moderators to check.".to_owned())
+        } else if about(&["follow"]) {
+            self.followers.map(|minutes| match minutes {
+                0 => "Only followers can write here.".into(),
+                m => format!("Only people who have followed for {} can write here.", span(m)),
+            })
+        } else if about(&["subs"]) {
+            self.subscribers.then(|| "Only subscribers can write here.".into())
+        } else if about(&["emote"]) {
+            self.emotes.then(|| "Only emotes are allowed.".into())
+        } else if about(&["r9k", "unique"]) {
+            self.unique.then(|| "Messages can't repeat earlier ones.".into())
+        } else if about(&["slow"]) {
+            (self.slow > 0).then(|| format!("One message every {} seconds.", self.slow))
+        } else {
+            None
+        };
+        let code = if code.is_empty() { String::new() } else { format!("({code})") };
+        let parts = [message.to_owned(), more.unwrap_or_default(), code];
+        parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -79,19 +82,33 @@ mod tests {
         let mut rules = Rules::default();
         let mut hear = |tags: &str| {
             rules.update(&Line::parse(&format!("@{tags} :tmi.twitch.tv ROOMSTATE #a")).unwrap());
-            rules.describe()
+            rules.clone()
         };
-        let all = "emote-only=0;followers-only=1440;r9k=0;room-id=1;slow=0;subs-only=0";
-        let day = "Only people who have followed for 1 day can write here.";
-        assert_eq!(hear(all), day);
+        let first = hear("emote-only=0;followers-only=1440;r9k=0;room-id=1;slow=0;subs-only=0");
+        assert_eq!(first, Rules { followers: Some(1440), ..Rules::default() });
+        assert_eq!(hear("room-id=1;slow=30"), Rules { slow: 30, ..first.clone() });
+        assert_eq!(hear("slow=0"), first);
+        assert_eq!(hear("followers-only=0").followers, Some(0));
+        assert_eq!(hear("followers-only=-1"), Rules::default());
+        assert!(hear("subs-only=1").subscribers);
+    }
+
+    #[test]
+    fn only_names_the_rule_that_was_the_reason() {
+        let rules = Rules { followers: Some(1440), slow: 30, ..Rules::default() };
         assert_eq!(
-            hear("room-id=1;slow=30"),
-            format!("{day} Slow mode: one message every 30 seconds.")
+            rules.explain("followers_only_mode", "No."),
+            "No. Only people who have followed for 1 day can write here. (followers_only_mode)"
         );
-        assert_eq!(hear("slow=0"), day);
-        assert_eq!(hear("followers-only=0"), "Only followers can write here.");
-        assert_eq!(hear("followers-only=-1"), "");
-        assert_eq!(hear("subs-only=1"), "Only subscribers can write here.");
+        assert_eq!(
+            rules.explain("msg_slowmode", "No."),
+            "No. One message every 30 seconds. (msg_slowmode)"
+        );
+        let rejected = rules.explain("msg_rejected", "Try again later.");
+        assert!(rejected.contains("held back") && !rejected.contains("followed"), "{rejected}");
+        assert_eq!(rules.explain("msg_duplicate", "Too similar."), "Too similar. (msg_duplicate)");
+        assert_eq!(rules.explain("msg_subsonly", "No."), "No. (msg_subsonly)");
+        assert_eq!(rules.explain("", "No."), "No.");
     }
 
     #[test]

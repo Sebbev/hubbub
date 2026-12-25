@@ -689,8 +689,13 @@ impl ChatPane {
 
     fn watch_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = ui::palette(cx);
-        let watching = self.hub.read(cx).player.channel.as_ref() == Some(&self.login);
-        let tip = if watching { "Show the player" } else { "Watch the stream" };
+        let player = &self.hub.read(cx).player;
+        let watching = player.channel.as_ref() == Some(&self.login);
+        let tip = match watching {
+            true if player.docked => "Close the stream",
+            true => "Show the player",
+            false => "Watch the stream",
+        };
         ui::icon_button("watch", "tv", tip, &p)
             .when(watching, |b| b.bg(p.raised))
             .on_click(cx.listener(|this, _, _, cx| this.watch(cx)))

@@ -1,48 +1,31 @@
-//! Twitch's own player in a window of its own. A separate process, so whatever
-//! happens in here can't take the chats down with it.
-//!
-//! Twitch's pages keep their cookies in a profile that belongs to this player
-//! only. The user signs in on Twitch's page; nothing here reads the password or
-//! the sign-in itself, only whether there is one.
+//! Twitch's own player in a window of its own, for systems where the app can't
+//! show it next to the chats. A separate process, so whatever happens in here
+//! can't take the chats down with it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod flow;
-
 use anyhow::{Context, Result};
-use flow::{Effect, Flow, Screen};
 use muda::{
     CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu, accelerator::Accelerator,
 };
-use player_link::{FromPlayer, Saved, ToPlayer};
-use std::{
-    io,
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
+use player::{Tell, WebPage, configure};
+use player_link::{
+    FromPlayer, Saved, ToPlayer,
+    session::{Host, Page, Session},
 };
+use std::{io, path::PathBuf};
 use tao::{
     dpi::{LogicalPosition, LogicalSize},
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopWindowTarget},
     window::{Window, WindowBuilder},
 };
-use wry::{
-    BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, PermissionResponse, WebContext,
-    WebView, WebViewBuilder,
-};
-
-/// Answers only yes or no; the cookie's value never leaves the page.
-const IS_SIGNED_IN: &str = "/(^|\\.)twitch\\.tv$/.test(location.hostname) \
-    ? /(^|; )auth-token=./.test(document.cookie) : null";
+use wry::{WebContext, WebView, WebViewBuilder};
 
 enum Msg {
     App(ToPlayer),
     AppGone,
     Menu(String),
-    Loading(String),
-    Loaded,
-    Popup(String),
-    SignedIn(bool),
-    Crashed,
+    Page(Page),
 }
 
 fn main() -> Result<()> {
@@ -67,45 +50,72 @@ fn main() -> Result<()> {
         }
     })));
 
-    let mut player = Player::new(&events, to_loop, path)?;
+    let tell = move |page| {
+        to_loop.send_event(Msg::Page(page)).ok();
+    };
+    let mut player = Player::new(&events, tell, path)?;
     events.run(move |event, _, flow| {
         let quit = match event {
             Event::UserEvent(message) => player.message(message),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => true,
-            _ => player.tick(),
+            _ => player.session.tick(&mut player.frame),
         };
-        *flow = ControlFlow::WaitUntil(player.next_check);
+        *flow = ControlFlow::WaitUntil(player.session.next_check);
         if quit {
-            player.save();
+            player.session.save(&player.frame);
             *flow = ControlFlow::Exit;
         }
     })
 }
 
+struct Frame(Window);
+
+impl Host for Frame {
+    fn title(&mut self, title: &str) {
+        self.0.set_title(title);
+    }
+
+    fn show(&mut self, front: bool) {
+        if !self.0.is_visible() {
+            self.0.set_visible(true);
+        }
+        if front {
+            self.0.set_minimized(false);
+            self.0.set_focus();
+        }
+    }
+
+    fn hide(&mut self) {
+        self.0.set_visible(false);
+    }
+
+    fn tell(&mut self, message: FromPlayer) -> bool {
+        player_link::send(&mut io::stdout(), &message).is_ok()
+    }
+
+    fn window(&self) -> Option<[f64; 4]> {
+        let window = &self.0;
+        if !window.is_visible() || window.is_minimized() || window.fullscreen().is_some() {
+            return None;
+        }
+        let scale = window.scale_factor();
+        let at = window.outer_position().ok()?.to_logical::<f64>(scale);
+        let size = window.inner_size().to_logical::<f64>(scale);
+        Some([at.x, at.y, size.width, size.height])
+    }
+}
+
 struct Player {
-    window: Window,
-    view: WebView,
+    session: Session,
+    frame: Frame,
     // The web view keeps using these.
     _context: WebContext,
     _menu: Menu,
     on_top: CheckMenuItem,
-    to_loop: EventLoopProxy<Msg>,
-    path: PathBuf,
-    saved: Saved,
-    flow: Flow,
-    next_check: Instant,
-    /// Set when there is nothing left to show.
-    quit_at: Option<Instant>,
-    /// How many times to look for leftovers after signing out.
-    forgetting: u8,
 }
 
 impl Player {
-    fn new(
-        target: &EventLoopWindowTarget<Msg>,
-        to_loop: EventLoopProxy<Msg>,
-        path: PathBuf,
-    ) -> Result<Self> {
+    fn new(target: &EventLoopWindowTarget<Msg>, tell: impl Tell, path: PathBuf) -> Result<Self> {
         let saved = Saved::load(&path);
         let mut builder = WindowBuilder::new()
             .with_title("Hubbub Player")
@@ -139,229 +149,46 @@ impl Player {
         }
 
         let mut context = WebContext::new(Some(path.with_file_name("profile")));
-        let view = web_view(&window, &mut context, &to_loop, &path)?;
+        let web_view = WebViewBuilder::new_with_web_context(&mut context);
+        let view = build(configure(web_view, &path, tell.clone()), &window)?;
         Ok(Self {
-            window,
-            view,
+            session: Session::new(Box::new(WebPage::new(view, tell)), path),
+            frame: Frame(window),
             _context: context,
             _menu: menu,
             on_top,
-            to_loop,
-            path,
-            saved,
-            flow: Flow::default(),
-            next_check: Instant::now() + Duration::from_secs(5),
-            quit_at: None,
-            forgetting: 0,
         })
     }
 
-    /// Returns whether to quit, as does everything below that can end the player.
+    /// Returns whether to quit.
     fn message(&mut self, message: Msg) -> bool {
-        let effects = match message {
-            Msg::App(command) => self.flow.command(command),
-            Msg::AppGone => return true,
-            Msg::Menu(id) => return self.menu(&id),
-            Msg::Loading(url) => {
-                self.window.set_title(&self.flow.title(&url));
-                self.flow.moved_to(&url)
-            }
-            Msg::Loaded => {
-                self.check_soon();
-                Vec::new()
-            }
-            Msg::Popup(url) if flow::host(&url).is_some() => {
-                vec![Effect::Tell(FromPlayer::Link { url })]
-            }
-            Msg::Popup(_) => Vec::new(),
-            Msg::SignedIn(yes) => {
-                if self.flow.screen != Screen::SigningOut {
-                    self.saved.signed_in = yes;
-                }
-                self.flow.signed_in(yes)
-            }
-            Msg::Crashed => {
-                self.view.reload().ok();
-                Vec::new()
-            }
-        };
-        self.perform(effects)
+        match message {
+            Msg::App(command) => self.session.command(command, &mut self.frame),
+            Msg::AppGone => true,
+            Msg::Menu(id) => self.menu(&id),
+            Msg::Page(page) => self.session.page(page, &mut self.frame),
+        }
     }
 
     fn menu(&mut self, id: &str) -> bool {
-        let effects = match id {
+        match id {
             "quit" => return true,
-            "reload" => {
-                self.view.reload().ok();
-                Vec::new()
-            }
+            "reload" => self.session.reload(),
             "on_top" => {
-                self.saved.keep_on_top = self.on_top.is_checked();
-                self.window.set_always_on_top(self.saved.keep_on_top);
-                self.save();
-                Vec::new()
+                self.session.saved.keep_on_top = self.on_top.is_checked();
+                self.frame.0.set_always_on_top(self.on_top.is_checked());
+                self.session.save(&self.frame);
             }
-            "back" if self.flow.screen != Screen::SigningOut => self.flow.back(),
-            "sign_in" => self.flow.command(ToPlayer::SignIn),
-            "sign_out" => self.flow.command(ToPlayer::SignOut),
-            _ => Vec::new(),
-        };
-        self.perform(effects)
-    }
-
-    fn perform(&mut self, effects: Vec<Effect>) -> bool {
-        for effect in effects {
-            match effect {
-                Effect::Load(url) => {
-                    self.window.set_title(&self.flow.title(&url));
-                    self.view.load_url(&url).ok();
-                }
-                Effect::Show(front) => {
-                    self.quit_at = None;
-                    if !self.window.is_visible() {
-                        self.window.set_visible(true);
-                    }
-                    if front {
-                        self.window.set_minimized(false);
-                        self.window.set_focus();
-                        self.view.focus().ok();
-                    }
-                }
-                Effect::Forget => {
-                    // An empty page can't put anything back while it is removed.
-                    self.view.load_url("about:blank").ok();
-                    self.forgetting = 6;
-                    self.next_check = Instant::now() + Duration::from_millis(400);
-                }
-                Effect::Tell(message) => {
-                    if player_link::send(&mut io::stdout(), &message).is_err() {
-                        return true;
-                    }
-                    self.save();
-                }
-                Effect::Quit => {
-                    // Gives the web view time to write a new sign-in to disk.
-                    self.save();
-                    self.window.set_visible(false);
-                    self.quit_at = Some(Instant::now() + Duration::from_secs(2));
-                    self.next_check = Instant::now() + Duration::from_secs(2);
-                }
-            }
+            "back" => return self.session.back(&mut self.frame),
+            "sign_in" => return self.session.command(ToPlayer::SignIn, &mut self.frame),
+            "sign_out" => return self.session.command(ToPlayer::SignOut, &mut self.frame),
+            _ => {}
         }
         false
-    }
-
-    fn check_soon(&mut self) {
-        if self.flow.screen != Screen::SigningOut {
-            self.next_check = Instant::now() + Duration::from_millis(700);
-        }
-    }
-
-    fn tick(&mut self) -> bool {
-        if self.quit_at.is_some_and(|at| Instant::now() >= at) {
-            return true;
-        }
-        if Instant::now() < self.next_check {
-            return false;
-        }
-        if self.flow.screen == Screen::SigningOut {
-            return self.forget();
-        }
-        let wait = match self.flow.screen {
-            Screen::SignIn | Screen::Approve => 1,
-            _ => 20,
-        };
-        self.next_check = Instant::now() + Duration::from_secs(wait);
-        let to_loop = self.to_loop.clone();
-        let answer = move |answer: String| {
-            if let Ok(yes) = answer.parse() {
-                to_loop.send_event(Msg::SignedIn(yes)).ok();
-            }
-        };
-        self.view.evaluate_script_with_callback(IS_SIGNED_IN, answer).ok();
-        false
-    }
-
-    /// Removes everything Twitch saved, and only calls it done once it's gone.
-    fn forget(&mut self) -> bool {
-        self.next_check = Instant::now() + Duration::from_millis(700);
-        // The first round only removes; the later ones look first.
-        if self.forgetting < 6 && self.view.cookies().is_ok_and(|c| c.is_empty()) {
-            self.saved.signed_in = false;
-            let effects = self.flow.forgotten();
-            return self.perform(effects);
-        }
-        if self.forgetting == 0 {
-            // Twitch's page will say who is still signed in.
-            let effects = self.flow.back();
-            return self.perform(effects);
-        }
-        self.forgetting -= 1;
-        self.view.clear_all_browsing_data().ok();
-        false
-    }
-
-    fn save(&mut self) {
-        if self.window.is_visible()
-            && !self.window.is_minimized()
-            && self.window.fullscreen().is_none()
-            && let Ok(at) = self.window.outer_position()
-        {
-            let scale = self.window.scale_factor();
-            let at = at.to_logical::<f64>(scale);
-            let size = self.window.inner_size().to_logical::<f64>(scale);
-            self.saved.window = Some([at.x, at.y, size.width, size.height]);
-        }
-        if let Err(error) = self.saved.save(&self.path) {
-            eprintln!("The player's settings could not be saved: {error}");
-        }
     }
 }
 
-fn web_view(
-    window: &Window,
-    context: &mut WebContext,
-    to_loop: &EventLoopProxy<Msg>,
-    path: &Path,
-) -> Result<WebView> {
-    let (loads, popups) = (to_loop.clone(), to_loop.clone());
-    let builder = WebViewBuilder::new_with_web_context(context)
-        .with_url("about:blank")
-        .with_background_color((0, 0, 0, 255))
-        .with_autoplay(true)
-        .with_clipboard(true)
-        // Sound keeps playing while the window is behind something else.
-        .with_background_throttling(BackgroundThrottlingPolicy::Disabled)
-        // Called for frames inside the page too, so it only keeps out other
-        // programs' addresses. `Flow::moved_to` decides about the page itself.
-        .with_navigation_handler(|url| {
-            ["https://", "http://", "about:", "blob:", "data:"].iter().any(|s| url.starts_with(s))
-        })
-        .with_on_page_load_handler(move |event, url| {
-            let message = match event {
-                PageLoadEvent::Started => Msg::Loading(url),
-                PageLoadEvent::Finished => Msg::Loaded,
-            };
-            loads.send_event(message).ok();
-        })
-        .with_new_window_req_handler(move |url, _| {
-            popups.send_event(Msg::Popup(url)).ok();
-            NewWindowResponse::Deny
-        })
-        .with_permission_handler(|_| PermissionResponse::Deny)
-        .with_download_started_handler(|_, _| false);
-    #[cfg(target_os = "macos")]
-    let builder = {
-        use wry::WebViewBuilderExtDarwin;
-        let crashes = to_loop.clone();
-        builder
-            .with_data_store_identifier(profile_id(path))
-            .with_on_web_content_process_terminate_handler(move || {
-                crashes.send_event(Msg::Crashed).ok();
-            })
-    };
-    #[cfg(not(target_os = "macos"))]
-    let _ = path;
+fn build(builder: WebViewBuilder, window: &Window) -> Result<WebView> {
     #[cfg(any(target_os = "macos", windows))]
     let view = builder.build(window)?;
     #[cfg(not(any(target_os = "macos", windows)))]
@@ -371,17 +198,6 @@ fn web_view(
         builder.build_gtk(window.default_vbox().context("the window has no content")?)?
     };
     Ok(view)
-}
-
-/// macOS keeps web profiles by number instead of by folder. Tying the number
-/// to the folder gives a test run its own profile.
-#[cfg(target_os = "macos")]
-fn profile_id(path: &Path) -> [u8; 16] {
-    let mut hash = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128;
-    for byte in path.as_os_str().as_encoded_bytes() {
-        hash = (hash ^ u128::from(*byte)).wrapping_mul(0x0100_0000_0000_0000_0000_013b);
-    }
-    hash.to_be_bytes()
 }
 
 fn menus(keep_on_top: bool) -> Result<(Menu, CheckMenuItem)> {

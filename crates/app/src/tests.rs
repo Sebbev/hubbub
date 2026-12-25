@@ -16,9 +16,16 @@ use chat_core::{
     message::User,
     settings::{Paths, Tab},
 };
-use gpui::{AppContext, Entity, KeyDownEvent, Keystroke, TestAppContext, VisualTestContext};
+use gpui::{
+    AppContext, Bounds, Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton, Pixels, Point,
+    TestAppContext, VisualTestContext, point, px, size,
+};
 use gpui_component::Root;
-use player_link::{FromPlayer, ToPlayer};
+use player_link::{
+    FromPlayer, ToPlayer,
+    flow::{SIGN_IN, stream_url},
+    session::{Browser, Page},
+};
 use std::{cell::RefCell, collections::BTreeSet, fs, path::PathBuf, rc::Rc};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
@@ -498,20 +505,9 @@ fn chats_keep_running_with_the_window_closed(cx: &mut TestAppContext) {
 /// Stands in for the player's process: what it was told, and a way to answer.
 #[derive(Clone, Default)]
 struct FakePlayer {
-    told: Rc<RefCell<Vec<u8>>>,
+    told: Rc<RefCell<Vec<ToPlayer>>>,
     says: Rc<RefCell<Option<UnboundedSender<FromPlayer>>>>,
     starts: Rc<RefCell<u32>>,
-}
-
-impl std::io::Write for FakePlayer {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.told.borrow_mut().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 impl FakePlayer {
@@ -519,18 +515,24 @@ impl FakePlayer {
         let player = Self::default();
         let fake = player.clone();
         app.hub.update(app.cx, |hub, _| {
+            hub.player.docked = false;
             hub.player.start = Rc::new(move || {
                 let (tx, rx) = unbounded_channel();
                 *fake.says.borrow_mut() = Some(tx);
                 *fake.starts.borrow_mut() += 1;
-                Ok((Box::new(fake.clone()), rx))
+                let told = fake.told.clone();
+                let send = move |message: &ToPlayer| {
+                    told.borrow_mut().push(message.clone());
+                    true
+                };
+                Ok((Box::new(send), rx))
             });
         });
         player
     }
 
     fn told(&self) -> Vec<ToPlayer> {
-        player_link::receive(&std::mem::take(&mut *self.told.borrow_mut())[..]).collect()
+        std::mem::take(&mut *self.told.borrow_mut())
     }
 
     fn says(&self, app: &mut App, message: FromPlayer) {
@@ -639,4 +641,159 @@ fn the_player_remembers_its_own_sign_in(cx: &mut TestAppContext) {
     // Only web links leave the player, whatever a page asks for.
     player.says(&mut app, FromPlayer::Link { url: "file:///etc/passwd".into() });
     assert_eq!(app.cx.opened_url(), None);
+}
+
+/// Stands in for the web view of a docked player.
+#[derive(Clone, Default)]
+struct FakePage {
+    loaded: Rc<RefCell<Vec<String>>>,
+    tell: Rc<RefCell<Option<UnboundedSender<Page>>>>,
+}
+
+impl Browser for FakePage {
+    fn load(&self, url: &str) {
+        self.loaded.borrow_mut().push(url.into());
+    }
+    fn reload(&self) {}
+    fn ask_signed_in(&self) {}
+    fn forget(&self) {}
+    fn ask_empty(&self) {}
+}
+
+impl FakePage {
+    fn install(app: &mut App) -> Self {
+        let page = Self::default();
+        let fake = page.clone();
+        let window = app.cx.update(|window, _| window.window_handle());
+        app.hub.update(app.cx, |hub, _| {
+            hub.main_window = Some(window);
+            hub.player.docked = true;
+            hub.player.open_page = Rc::new(move |_, tell, _, _| {
+                *fake.tell.borrow_mut() = Some(tell);
+                Ok((Box::new(fake.clone()), None))
+            });
+        });
+        page
+    }
+
+    fn loaded(&self) -> Vec<String> {
+        std::mem::take(&mut *self.loaded.borrow_mut())
+    }
+
+    fn says(&self, app: &mut App, page: Page) {
+        self.tell.borrow().as_ref().unwrap().send(page).unwrap();
+        app.cx.run_until_parked();
+    }
+}
+
+impl App<'_> {
+    fn resize(&mut self, width: f32, height: f32) {
+        self.cx.simulate_resize(size(px(width), px(height)));
+        self.draw();
+    }
+
+    fn at(&mut self, what: &'static str) -> Option<Bounds<Pixels>> {
+        self.draw();
+        self.cx.debug_bounds(what)
+    }
+
+    fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        self.cx.simulate_mouse_down(from, left, none);
+        let halfway = point((from.x + to.x) / 2., (from.y + to.y) / 2.);
+        for at in [halfway, to] {
+            self.cx.simulate_mouse_move(at, left, none);
+            self.draw();
+        }
+        self.cx.simulate_mouse_up(to, left, none);
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn dragging_a_tab_moves_the_tab(cx: &mut TestAppContext) {
+    let mut app = start("drag-tab", &[&["ann"], &["bob"], &["cid"]], cx);
+    let (first, last) = (app.at("tab-0").unwrap(), app.at("tab-2").unwrap());
+    app.drag(first.center(), last.center());
+    let names: Vec<_> = app.tabs().into_iter().flatten().flatten().collect();
+    assert_eq!(names, ["bob", "cid", "ann"]);
+}
+
+#[gpui::test]
+fn the_stream_sits_beside_the_chats(cx: &mut TestAppContext) {
+    let mut app = start("docked", &[&["ann"], &["bob"]], cx);
+    let page = FakePage::install(&mut app);
+    app.sign_in();
+    app.resize(1200., 800.);
+    assert!(app.at("divider").is_none());
+    app.keys("main-shift-p");
+    assert_eq!(page.loaded(), [stream_url("ann")]);
+    app.write("hi");
+    assert_eq!(app.typed(), "hi", "the keyboard stays with the chat");
+
+    // The line between them can be dragged, within limits, and stays put.
+    let divider = app.at("divider").unwrap().center();
+    assert_eq!(app.at("chats").unwrap().size.width, px(340.));
+    app.drag(divider, point(px(700.), px(400.)));
+    assert_eq!(app.at("chats").unwrap().size.width, px(500.));
+    app.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    app.cx.run_until_parked();
+    let saved = Settings::load(&Paths::under(&app.home).settings).unwrap();
+    assert_eq!(saved.player.chat_width, 500.);
+    let divider = app.at("divider").unwrap().center();
+    app.drag(divider, point(px(20.), px(400.)));
+    assert_eq!(app.at("chats").unwrap().size.width, px(800.), "the stream keeps its 400");
+
+    // Above the chats when there is no room beside them.
+    app.resize(500., 800.);
+    assert!(app.at("divider").is_none());
+    assert!(app.at("stage").unwrap().size.height >= px(300.));
+    app.resize(1200., 800.);
+
+    // The other tab, dialogs and other chats leave it alone; asking again closes it.
+    app.keys("main-2 main-, escape");
+    assert!(page.loaded().is_empty());
+    assert!(app.at("stage").is_some());
+    app.keys("main-1 main-shift-p");
+    assert!(app.at("stage").is_none());
+    assert!(app.hub.read_with(app.cx, |h, _| !h.player.is_open() && h.player.channel.is_none()));
+    app.keys("main-shift-p");
+    assert_eq!(page.loaded(), [stream_url("ann")]);
+    assert!(app.at("stage").is_some());
+}
+
+#[gpui::test]
+fn signing_in_takes_over_the_window_and_gives_it_back(cx: &mut TestAppContext) {
+    let mut app = start("docked-in", &[&["ann"]], cx);
+    let page = FakePage::install(&mut app);
+    app.resize(1200., 800.);
+    app.keys("main-shift-p main-,");
+    page.loaded();
+    app.hub.update(app.cx, |hub, cx| hub.player_sign_in(cx));
+    app.cx.run_until_parked();
+    assert_eq!(page.loaded(), [SIGN_IN]);
+    assert!(app.at("chats").is_none() && app.at("dialog").is_none(), "nothing is in the way");
+    page.says(&mut app, Page::SignedIn(true));
+    assert_eq!(page.loaded(), [stream_url("ann")]);
+    assert!(app.at("chats").is_some());
+    assert!(app.hub.read_with(app.cx, |h, _| h.player.signed_in && !h.player.signing_in));
+
+    // Going back to the stream instead of approving gives up on that.
+    app.hub.update(app.cx, |hub, cx| hub.start_sign_in(false, cx));
+    app.event(Event::OpenBrowser("https://id.twitch.tv/x".into()));
+    assert_eq!(page.loaded(), ["https://id.twitch.tv/x"]);
+    app.view.update(app.cx, |view, cx| view.leave_stage(cx));
+    app.cx.run_until_parked();
+    assert_eq!(page.loaded(), [stream_url("ann")]);
+    assert!(app.hub.read_with(app.cx, |h, _| h.sign_in == SignIn::Out && !h.is_approving()));
+
+    // A page that can't be made is reported, and doesn't count as open.
+    app.keys("main-shift-p");
+    app.hub.update(app.cx, |hub, _| {
+        hub.player.open_page = Rc::new(|_, _, _, _| anyhow::bail!("no web view"));
+    });
+    app.keys("main-shift-p");
+    let problem = app.hub.read_with(app.cx, |h, _| h.player.problem.clone()).unwrap();
+    assert!(problem.contains("no web view"));
+    assert!(app.hub.read_with(app.cx, |h, _| !h.player.is_open()));
 }

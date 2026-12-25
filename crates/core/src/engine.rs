@@ -299,7 +299,7 @@ impl State {
             Command::Send { channel, text, reply_to } => {
                 let known = self.channels.get(&channel);
                 let id = known.and_then(|c| c.id.clone());
-                let rules = known.map(|c| c.rules.describe()).unwrap_or_default();
+                let rules = known.map(|c| c.rules.clone()).unwrap_or_default();
                 self.with_helix(channel, None, move |helix, _| async move {
                     let id = id.ok_or_else(|| anyhow!("Still connecting to this channel"))?;
                     helix.send_message(&id, &text, reply_to.as_deref(), &rules).await?;

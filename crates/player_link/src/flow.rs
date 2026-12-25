@@ -1,6 +1,6 @@
 //! What the player shows and when, separate from the window so it can be tested.
 
-use player_link::{FromPlayer, ToPlayer, valid_channel};
+use crate::{FromPlayer, ToPlayer, valid_channel};
 
 pub const SIGN_IN: &str = "https://www.twitch.tv/login";
 
@@ -55,6 +55,11 @@ pub struct Flow {
 }
 
 impl Flow {
+    /// Twitch wants something from the user before anything else can happen.
+    pub fn is_signing_in(&self) -> bool {
+        matches!(self.screen, Screen::SignIn | Screen::Approve)
+    }
+
     pub fn command(&mut self, command: ToPlayer) -> Vec<Effect> {
         match command {
             ToPlayer::Watch { channel } => self.watch(channel, true),
@@ -96,7 +101,10 @@ impl Flow {
 
     /// To the stream, or away entirely if there is none.
     pub fn back(&mut self) -> Vec<Effect> {
-        let Some(channel) = self.channel.clone() else { return vec![Effect::Quit] };
+        let Some(channel) = self.channel.clone() else {
+            self.screen = Screen::Nothing;
+            return vec![Effect::Quit];
+        };
         self.screen = Screen::Stream;
         let url = stream_url(&channel);
         vec![Effect::Load(url), Effect::Tell(FromPlayer::Showing { channel })]

@@ -231,7 +231,7 @@ impl SettingsView {
                         .items_center()
                         .gap(px(10.))
                         .child(if hub.read(cx).is_approving() {
-                            "Finish signing in in the player window"
+                            "Finish signing in on Twitch's page"
                         } else {
                             "Finish signing in with your browser"
                         })
@@ -269,11 +269,11 @@ impl SettingsView {
         let hub = self.hub.read(cx);
         let (player, options) = (&hub.player, hub.settings.player.clone());
         let status = match player {
-            _ if player.signing_in => "Finish signing in in the player window.",
+            _ if player.signing_in => "Finish signing in on Twitch's page.",
             _ if player.signed_in => "Signed in to Twitch. Turbo and your subscriptions apply.",
             _ => {
                 "Not signed in, so ads play even with Turbo or a subscription. \
-                 Use your Twitch username and password; Google often refuses windows like this one."
+                 Use your Twitch username and password; Google often refuses sign-ins inside other apps."
             }
         };
         let button = if player.signed_in {
@@ -289,7 +289,7 @@ impl SettingsView {
             .child(ui::setting("Player", status, button, &p))
             .children(player.problem.clone().map(|why| div().text_color(p.danger).child(why)))
             .child(ui::setting(
-                "Sign in to chat in the player window",
+                "Sign in to chat inside Hubbub",
                 "One sign-in covers both. Off uses your own browser.",
                 self.toggle("approve-here", options.approve_here, |s, on| {
                     s.player.approve_here = on

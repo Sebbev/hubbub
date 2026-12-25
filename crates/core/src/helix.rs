@@ -1,6 +1,6 @@
 //! The parts of the Twitch API the app uses.
 
-use crate::{auth::Session, badges::BadgeIndex};
+use crate::{auth::Session, badges::BadgeIndex, rules::Rules};
 use anyhow::{Result, bail};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -113,7 +113,7 @@ impl Helix {
         channel_id: &str,
         text: &str,
         reply_to: Option<&str>,
-        rules: &str,
+        rules: &Rules,
     ) -> Result<()> {
         let mut body = json!({
             "broadcaster_id": channel_id,
@@ -128,9 +128,7 @@ impl Helix {
         if result["is_sent"] == false {
             let reason = &result["drop_reason"];
             let message = reason["message"].as_str().unwrap_or("Twitch dropped the message");
-            let code = reason["code"].as_str().map(|c| format!("({c})")).unwrap_or_default();
-            let parts = [message, &code, rules];
-            bail!("{}", parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" "));
+            bail!("{}", rules.explain(reason["code"].as_str().unwrap_or_default(), message));
         }
         Ok(())
     }

@@ -1,38 +1,68 @@
-//! The app's side of the player window, which is a process of its own.
+//! The app's side of the player. On macOS it is docked in the main window (see
+//! `stage.rs`); elsewhere it is a window and process of its own.
 
-use crate::hub::{Hub, SignIn};
+use crate::stage::OpenPage;
+use crate::{
+    hub::{Hub, SignIn},
+    windows,
+};
 use anyhow::{Context as _, Result};
 use chat_core::Command;
 use gpui::{Context, Task};
 use player_link::{FromPlayer, Saved, ToPlayer};
 use std::{
-    io::{BufReader, Write},
+    io::BufReader,
     path::{Path, PathBuf},
     process::{Command as Process, Stdio},
     rc::Rc,
 };
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-/// A running player: where to write, and what it says until it closes.
-pub type Running = (Box<dyn Write>, UnboundedReceiver<FromPlayer>);
+/// Passes a message on, and returns whether it got there.
+pub type Sender = Box<dyn FnMut(&ToPlayer) -> bool>;
+
+/// A running player: how to reach it, and what it says until it closes.
+pub type Running = (Sender, UnboundedReceiver<FromPlayer>);
+
+/// The player's end of a docked one, waiting for the main window to take it.
+pub struct Dock {
+    pub commands: UnboundedReceiver<ToPlayer>,
+    pub says: UnboundedSender<FromPlayer>,
+}
 
 pub struct Player {
+    /// Whether the player is part of the main window.
+    pub docked: bool,
+    pub dock: Option<Dock>,
+    /// Makes the web view of a docked player.
+    pub open_page: Rc<OpenPage>,
+    /// What the player remembers. Its web profile goes with this file.
+    pub saved: PathBuf,
+    /// Starts a player that isn't docked.
     pub start: Rc<dyn Fn() -> Result<Running>>,
-    running: Option<(Box<dyn Write>, Task<()>)>,
-    /// The channel in the player window.
+    running: Option<(Sender, Task<()>)>,
+    /// The channel in the player.
     pub channel: Option<String>,
     /// As of the last time the player looked.
     pub signed_in: bool,
     pub signing_in: bool,
-    /// The app's own sign-in is waiting for an answer in the player window.
+    /// The app's own sign-in is waiting for an answer in the player.
     approving: bool,
     pub problem: Option<String>,
 }
 
 impl Player {
     pub fn new(saved: PathBuf) -> Self {
+        // Only macOS lets GPUI show a web view among its own drawing.
+        let docked = cfg!(target_os = "macos");
+        // Each kind has its own web profile, so also its own sign-in.
+        let saved = if docked { saved.with_file_name("docked.json") } else { saved };
         Self {
+            docked,
+            dock: None,
+            open_page: Rc::new(crate::stage::open_page),
             signed_in: Saved::load(&saved).signed_in,
+            saved: saved.clone(),
             start: Rc::new(move || start(&saved)),
             running: None,
             channel: None,
@@ -65,7 +95,7 @@ fn start(saved: &Path) -> Result<Running> {
         .stdout(Stdio::piped())
         .spawn()
         .context("The player could not be started")?;
-    let (input, output) = child.stdin.take().zip(child.stdout.take()).context("no pipes")?;
+    let (mut input, output) = child.stdin.take().zip(child.stdout.take()).context("no pipes")?;
     let (tx, rx) = unbounded_channel();
     std::thread::spawn(move || {
         for message in player_link::receive(BufReader::new(output)) {
@@ -75,12 +105,18 @@ fn start(saved: &Path) -> Result<Running> {
         }
         child.wait().ok();
     });
-    Ok((Box::new(input), rx))
+    Ok((Box::new(move |message| player_link::send(&mut input, message).is_ok()), rx))
 }
 
 impl Hub {
-    /// Opens the player on this channel, or brings it forward.
+    /// Opens the player on this channel. If it already shows it, a docked player
+    /// closes and a window comes forward.
     pub fn watch(&mut self, channel: &str, cx: &mut Context<Self>) {
+        let player = &self.player;
+        let same = player.channel.as_deref() == Some(channel);
+        if player.docked && same && !player.signing_in && !player.approving {
+            return self.player_closed(cx);
+        }
         self.to_player(ToPlayer::Watch { channel: channel.into() }, cx);
     }
 
@@ -100,7 +136,7 @@ impl Hub {
         self.to_player(ToPlayer::SignOut, cx);
     }
 
-    /// Twitch asks the user to approve this app. In the player window that also
+    /// Twitch asks the user to approve this app. In the player that also
     /// signs the player in, so it only has to be done once.
     pub fn open_approval(&mut self, url: String, cx: &mut Context<Self>) {
         self.player.approving = self.settings.player.approve_here
@@ -134,28 +170,45 @@ impl Hub {
     }
 
     fn pass_on(&mut self, message: &ToPlayer, cx: &mut Context<Self>) -> bool {
-        if let Some((input, _)) = &mut self.player.running
-            && player_link::send(input, message).is_ok()
+        if let Some((send, _)) = &mut self.player.running
+            && send(message)
         {
             return true;
         }
         // Not running, or it just closed and that hasn't been noticed yet.
         self.player_closed(cx);
-        let result = (self.player.start)().and_then(|(mut input, events)| {
-            player_link::send(&mut input, message)?;
-            Ok((input, listen(events, cx)))
+        let started = if self.player.docked { Ok(self.dock(cx)) } else { (self.player.start)() };
+        let result = started.and_then(|(mut send, events)| {
+            anyhow::ensure!(send(message), "The player closed right away");
+            Ok((send, listen(events, cx)))
         });
         match result {
             Ok(running) => self.player.running = Some(running),
             Err(error) => {
-                let text = format!("{error:#}");
-                if let ToPlayer::Watch { channel } = message {
-                    self.notice(channel.clone(), text.clone(), true, cx);
-                }
-                self.player.problem = Some(text);
+                let channel = match message {
+                    ToPlayer::Watch { channel } => Some(channel.clone()),
+                    _ => None,
+                };
+                self.player_failed(channel, format!("{error:#}"), cx);
             }
         }
         self.player.is_open()
+    }
+
+    pub fn player_failed(&mut self, channel: Option<String>, why: String, cx: &mut Context<Self>) {
+        if let Some(channel) = channel {
+            self.notice(channel, why.clone(), true, cx);
+        }
+        self.player.problem = Some(why);
+        cx.notify();
+    }
+
+    /// Leaves the player for the main window to pick up, once there is one.
+    fn dock(&mut self, cx: &mut Context<Self>) -> Running {
+        let ((to_player, commands), (says, events)) = (unbounded_channel(), unbounded_channel());
+        self.player.dock = Some(Dock { commands, says });
+        cx.defer(windows::open_main);
+        (Box::new(move |message| to_player.send(message.clone()).is_ok()), events)
     }
 
     fn from_player(&mut self, message: FromPlayer, cx: &mut Context<Self>) {
@@ -163,6 +216,7 @@ impl Hub {
             FromPlayer::Showing { channel } => {
                 self.player.channel = Some(channel);
                 self.player.signing_in = false;
+                self.gave_up_approving();
             }
             FromPlayer::SignedIn { yes } => {
                 self.player.signed_in = yes;
@@ -177,16 +231,22 @@ impl Hub {
         cx.notify();
     }
 
-    fn player_closed(&mut self, cx: &mut Context<Self>) {
+    /// Also closes it, if it is still there.
+    pub fn player_closed(&mut self, cx: &mut Context<Self>) {
         self.player.running = None;
+        self.player.dock = None;
         self.player.channel = None;
         self.player.signing_in = false;
-        // Closing the window is how the user says no to approving.
+        self.gave_up_approving();
+        cx.notify();
+    }
+
+    /// Leaving the page is how the user says no to approving.
+    fn gave_up_approving(&mut self) {
         if std::mem::take(&mut self.player.approving) && self.sign_in == SignIn::Waiting {
             self.command(Command::CancelSignIn);
             self.sign_in = SignIn::Out;
         }
-        cx.notify();
     }
 }
 
