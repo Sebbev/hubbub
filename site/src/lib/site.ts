@@ -9,13 +9,13 @@ export const listed = origin === home;
 /** Where the code is. */
 export const code = 'https://github.com/Sebbev/hubbub';
 
-/** Put the address of each installer here once it is published. */
+/** Put the address of each installer here once it is published. These always give the newest. */
 export const downloads: {
 	windows: string | null;
 	mac: string | null;
 	linux: string | null;
 } = {
-	windows: 'https://github.com/Sebbev/hubbub/releases/download/v0.1.0/HubbubSetup-0.1.0.exe',
+	windows: 'https://github.com/Sebbev/hubbub/releases/latest/download/HubbubSetup.exe',
 	mac: null,
 	linux: null
 };
