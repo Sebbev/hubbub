@@ -11,6 +11,7 @@ mod live;
 mod pane;
 mod panels;
 mod player;
+mod previews;
 mod row;
 mod settings_view;
 mod stage;

@@ -854,7 +854,14 @@ fn a_reopened_chat_shows_what_was_said_before(cx: &mut TestAppContext) {
 
 fn live(login: &str, game: &str) -> Stream {
     let (login, game) = (login.to_owned(), game.to_owned());
-    Stream { name: login.clone(), login, game, title: String::new(), viewers: 5 }
+    Stream {
+        name: login.clone(),
+        login,
+        game,
+        title: String::new(),
+        viewers: 5,
+        preview: "p".into(),
+    }
 }
 
 /// Which lists of live channels were asked for.
@@ -909,4 +916,21 @@ fn followed_channels_need_their_permission(cx: &mut TestAppContext) {
     app.cx.simulate_click(at, Modifiers::default());
     let sent = app.sent.borrow();
     assert!(matches!(sent.last(), Some(Command::SignIn { moderator: true })), "keeps mod tools");
+}
+
+#[gpui::test]
+fn only_visible_live_channels_load_a_picture(cx: &mut TestAppContext) {
+    let mut app = start("previews", &[&["ann"]], cx);
+    app.sign_in();
+    app.keys("main-shift-l");
+    let streams = (0..100).map(|n| live(&format!("c{n}"), "Chess")).collect();
+    app.event(Event::Live { list: LiveList::Followed, result: Ok(streams) });
+    app.draw();
+    let asked: Vec<_> = app
+        .sent
+        .borrow_mut()
+        .drain(..)
+        .filter_map(|c| if let Command::LoadPreview { login, .. } = c { Some(login) } else { None })
+        .collect();
+    assert!(asked.contains(&"c0".to_owned()) && asked.len() < 30, "{asked:?}");
 }

@@ -46,14 +46,7 @@ pub async fn load(
     let data = match fs::read(&path) {
         Ok(data) => data,
         Err(_) => {
-            let mut response = http.get(url).send().await?.error_for_status()?;
-            let mut data = Vec::new();
-            while let Some(chunk) = response.chunk().await? {
-                data.extend_from_slice(&chunk);
-                if data.len() > MAX_DOWNLOAD {
-                    bail!("image is too large");
-                }
-            }
+            let data = download(http, url).await?;
             write_atomic(&path, &data).ok();
             data
         }
@@ -64,6 +57,24 @@ pub async fn load(
         fs::remove_file(&path).ok();
     }
     decoded
+}
+
+/// For pictures that change while their address stays the same.
+pub async fn load_fresh(http: &reqwest::Client, url: &str, target_height: u32) -> Result<Decoded> {
+    let data = download(http, url).await?;
+    tokio::task::spawn_blocking(move || decode(&data, target_height)).await?
+}
+
+async fn download(http: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
+    let mut response = http.get(url).send().await?.error_for_status()?;
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        data.extend_from_slice(&chunk);
+        if data.len() > MAX_DOWNLOAD {
+            bail!("image is too large");
+        }
+    }
+    Ok(data)
 }
 
 fn cache_path(dir: &Path, url: &str) -> PathBuf {

@@ -5,6 +5,7 @@ use crate::{
     images::ImageStore,
     keys,
     player::Player,
+    previews::Previews,
     row::{self, Row, RowStyle},
     theme::{self, Palette},
 };
@@ -174,6 +175,7 @@ pub struct Hub {
     /// Who is live, as far as anyone asked.
     pub live: BTreeMap<LiveList, Vec<Stream>>,
     pub live_problem: Option<String>,
+    pub previews: Rc<RefCell<Previews>>,
     undo: Vec<Undo>,
     /// Queue items decided here that Twitch hasn't confirmed yet.
     resolving: Vec<QueueItem>,
@@ -220,6 +222,7 @@ impl Hub {
                 images: Rc::new(
                     ImageStore::new(settings.performance.emote_memory_mb, send.clone()).into(),
                 ),
+                previews: Rc::new(Previews::new(send.clone()).into()),
                 saved_at: modified(&paths),
                 palette: pick(&themes, &settings.appearance),
                 settings,
@@ -612,6 +615,10 @@ impl Hub {
                 self.images.borrow_mut().loaded(key, height, result);
                 cx.refresh_windows();
             }
+            Event::Preview { login, result } => {
+                let old = self.previews.borrow_mut().loaded(&login, result);
+                old.into_iter().for_each(|image| cx.drop_image(image, None));
+            }
             Event::OpenBrowser(url) => self.open_approval(url, cx),
             Event::SignedIn(account) => {
                 self.sign_in = SignIn::In(account);
@@ -626,6 +633,7 @@ impl Hub {
                 self.user_emotes.clear();
                 self.live.clear();
                 self.live_problem = None;
+                self.prune_previews(cx);
             }
             // An answer can come after signing out.
             Event::Live { .. } if self.account().is_none() => {}
@@ -633,6 +641,7 @@ impl Hub {
                 Ok(streams) => {
                     self.live.insert(list, streams);
                     self.live_problem = None;
+                    self.prune_previews(cx);
                 }
                 Err(error) => {
                     self.live_problem = Some(format!("Could not see who is live: {error:#}"));
@@ -654,6 +663,13 @@ impl Hub {
                 self.notice(channel, text, true, cx);
             }
         }
+    }
+
+    /// Forgets the pictures of channels that are no longer listed.
+    fn prune_previews(&self, cx: &mut Context<Self>) {
+        let listed: HashSet<&str> = self.live.values().flatten().map(|s| &*s.login).collect();
+        let gone = self.previews.borrow_mut().keep(|login| listed.contains(login));
+        gone.into_iter().for_each(|image| cx.drop_image(image, None));
     }
 
     fn done(&mut self, channel: String, action: ModAction, label: String, cx: &mut Context<Self>) {

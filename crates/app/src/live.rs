@@ -17,7 +17,7 @@ use gpui_component::{
     Sizable,
     input::{Input, InputEvent, InputState},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often an open panel asks again.
 const REFRESH: Duration = Duration::from_secs(60);
@@ -121,30 +121,12 @@ impl LivePanel {
             .rounded(px(8.))
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
+            .child(self.preview(&stream, cx))
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(stream.name),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(12.))
-                                    .text_color(p.accent)
-                                    .child(short(stream.viewers)),
-                            ),
-                    )
+                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(stream.name))
                     .child(div().text_size(px(12.5)).truncate().child(stream.title))
                     .child(
                         div().text_size(px(12.)).text_color(p.dim).truncate().child(stream.game),
@@ -168,6 +150,46 @@ impl LivePanel {
             )
             .on_click(move |_, _, cx| open(login.clone(), cx))
             .into_any_element()
+    }
+
+    /// What the stream shows now, and how many are watching.
+    fn preview(&self, stream: &Stream, cx: &App) -> impl IntoElement + use<> {
+        let p = ui::palette(cx);
+        let (previews, wanted) = (self.hub.read(cx).previews.clone(), stream.clone());
+        let picture = gpui::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                // The list also paints the rows that are scrolled out of it.
+                if !window.content_mask().bounds.intersects(&bounds) {
+                    return;
+                }
+                let height = (f32::from(bounds.size.height) * window.scale_factor()).ceil() as u32;
+                let image = previews.borrow_mut().get(&wanted, height, Instant::now());
+                if let Some(image) = image {
+                    window.paint_image(bounds, bounds, px(5.).into(), image, 0, false).ok();
+                }
+            },
+        );
+        div()
+            .relative()
+            .flex_none()
+            .w(px(112.))
+            .h(px(63.))
+            .rounded(px(5.))
+            .bg(p.border)
+            .child(picture.size_full())
+            .child(
+                div()
+                    .absolute()
+                    .left(px(4.))
+                    .bottom(px(4.))
+                    .px(px(4.))
+                    .rounded(px(3.))
+                    .bg(gpui::black().opacity(0.7))
+                    .text_color(gpui::white())
+                    .text_size(px(11.))
+                    .child(short(stream.viewers)),
+            )
     }
 
     /// Why there is nothing to show, if there isn't.

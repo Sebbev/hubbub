@@ -229,8 +229,12 @@ async fn http(mut stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
         ]);
     } else if call.contains("/streams") {
         let stream = |login: &str, game: &str, title: &str, viewers: u64| {
+            // Any real picture will do.
+            let art = if game == "Chess" { "743" } else { "509658" };
+            let preview =
+                format!("https://static-cdn.jtvnw.net/ttv-boxart/{art}-{{width}}x{{height}}.jpg");
             json!({"user_login": login, "user_name": login, "game_name": game, "title": title,
-                   "viewer_count": viewers})
+                   "viewer_count": viewers, "thumbnail_url": preview})
         };
         data = if call.contains("/streams/followed") {
             json!([

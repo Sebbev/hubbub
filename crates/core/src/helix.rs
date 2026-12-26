@@ -62,6 +62,8 @@ pub struct Stream {
     pub title: String,
     pub game: String,
     pub viewers: u64,
+    /// Address of a picture, with `{width}` and `{height}` to fill in.
+    pub preview: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +252,7 @@ impl Helix {
                 title: string(s, "title"),
                 game: string(s, "game_name"),
                 viewers: s["viewer_count"].as_u64().unwrap_or_default(),
+                preview: string(s, "thumbnail_url"),
             })
             // One can turn up on two pages when the order changes in between.
             .filter(|s| seen.insert(s.login.clone()))

@@ -59,6 +59,12 @@ pub enum Command {
         url: String,
         height: u32,
     },
+    /// What a live channel shows now.
+    LoadPreview {
+        login: String,
+        url: String,
+        height: u32,
+    },
     ReloadEmotes(String),
 }
 
@@ -112,6 +118,10 @@ pub enum Event {
     Image {
         key: String,
         height: u32,
+        result: Result<Decoded>,
+    },
+    Preview {
+        login: String,
         result: Result<Decoded>,
     },
     OpenBrowser(String),
@@ -349,6 +359,15 @@ impl State {
                     let _slot = slots.acquire().await;
                     let result = images::load(&http, &dir, &url, height).await;
                     events.send(Event::Image { key, height, result }).ok();
+                });
+            }
+            Command::LoadPreview { login, url, height } => {
+                let (http, events) = (self.http.clone(), self.events.clone());
+                let slots = self.image_slots.clone();
+                tokio::spawn(async move {
+                    let _slot = slots.acquire().await;
+                    let result = images::load_fresh(&http, &url, height).await;
+                    events.send(Event::Preview { login, result }).ok();
                 });
             }
             Command::ReloadEmotes(channel) => {
