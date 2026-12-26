@@ -13,6 +13,7 @@ use std::{
 pub struct Settings {
     /// What closing the last window does; `None` until the user has chosen.
     pub keep_running_in_background: Option<bool>,
+    pub check_for_updates: bool,
     pub appearance: Appearance,
     pub notify: Notify,
     pub hide: Hide,
@@ -35,6 +36,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             keep_running_in_background: None,
+            check_for_updates: true,
             appearance: Appearance::default(),
             notify: Notify::default(),
             hide: Hide::default(),
@@ -304,6 +306,8 @@ pub struct Paths {
     pub themes: PathBuf,
     pub logs: PathBuf,
     pub images: PathBuf,
+    /// Emptied before each download.
+    pub updates: PathBuf,
     /// What the player remembers, apart from Twitch's own cookies.
     pub player: PathBuf,
 }
@@ -323,6 +327,7 @@ impl Paths {
             themes: config.join("themes"),
             logs: data.join("logs.sqlite"),
             images: cache.join("images"),
+            updates: cache.join("updates"),
             player: data.join("player/player.json"),
         }
     }
@@ -333,6 +338,7 @@ impl Paths {
             themes: home.join("themes"),
             logs: home.join("logs.sqlite"),
             images: home.join("images"),
+            updates: home.join("updates"),
             player: home.join("player/player.json"),
         }
     }

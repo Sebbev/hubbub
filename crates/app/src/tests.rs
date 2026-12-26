@@ -5,6 +5,7 @@ use crate::{
     Assets,
     hub::{Hub, HubEvent, QueueItem, SignIn},
     pane::ChatPane,
+    updates::Step,
     workspace::Workspace,
 };
 use chat_core::{
@@ -1482,4 +1483,66 @@ fn polls_and_predictions_run_from_the_panel(cx: &mut TestAppContext) {
     let over = vote(VoteKind::Prediction, "q", VoteState::Canceled, [500, 20]);
     app.event(stream(Some(vec![over])));
     assert!(!there(&mut app, "cancel-vote") && there(&mut app, "new-prediction"));
+}
+
+#[gpui::test]
+fn updates_wait_for_a_click(cx: &mut TestAppContext) {
+    use chat_core::update::Release;
+    let mut app = start("updates", &[&["ann"]], cx);
+    let there = |app: &mut App, what: &'static str| {
+        app.draw();
+        app.cx.debug_bounds(what).is_some()
+    };
+    let click = |app: &mut App, what: &'static str| {
+        app.draw();
+        let at = app.cx.debug_bounds(what).unwrap_or_else(|| panic!("no {what}")).center();
+        app.cx.simulate_click(at, Modifiers::default());
+    };
+    let sent = |app: &App, wanted: fn(&Command) -> bool| {
+        let mut sent = app.sent.borrow_mut();
+        let count = sent.iter().filter(|c| wanted(c)).count();
+        sent.clear();
+        count
+    };
+    let checks = |app: &App| sent(app, |c| matches!(c, Command::CheckForUpdate));
+    let downloads = |app: &App| sent(app, |c| matches!(c, Command::DownloadUpdate(_)));
+    let release = |installer: Option<(String, String)>| {
+        let (version, page) = ("9.0.0".into(), "https://example.com/9".into());
+        Event::UpdateChecked(Ok(Some(Release { version, notes: "New".into(), page, installer })))
+    };
+
+    app.hub.update(app.cx, |h, cx| h.check_for_update(false, cx));
+    assert_eq!(checks(&app), 1);
+    app.event(Event::UpdateChecked(Err(anyhow::anyhow!("offline"))));
+    assert!(!there(&mut app, "update"));
+    app.hub.read_with(app.cx, |h, _| assert_eq!(h.updates.step, Step::Idle, "nobody asked"));
+
+    app.event(release(Some(("exe".into(), "sig".into()))));
+    assert_eq!(downloads(&app), 0);
+    click(&mut app, "update");
+    // Not put here by the installer: only the page opens.
+    click(&mut app, "update-now");
+    assert_eq!(downloads(&app), 0);
+    assert_eq!(app.cx.opened_url().as_deref(), Some("https://example.com/9"));
+
+    app.hub.update(app.cx, |h, _| h.can_install = true);
+    app.cx.run_until_parked();
+    click(&mut app, "update-now");
+    assert_eq!(downloads(&app), 1);
+    app.event(Event::UpdateProgress(40));
+    assert!(!there(&mut app, "update-now") && !there(&mut app, "check-updates"), "only once");
+    app.event(Event::UpdateDownloaded(Err(anyhow::anyhow!("it isn't signed"))));
+    app.hub.read_with(app.cx, |h, _| {
+        assert_eq!(h.updates.step, Step::Failed("it isn't signed".into()));
+    });
+    assert!(there(&mut app, "update-now"), "it can be tried again");
+
+    app.hub.update(app.cx, |h, cx| h.change(cx, |s| s.check_for_updates = false));
+    app.sent.borrow_mut().clear();
+    app.hub.update(app.cx, |h, cx| h.check_for_update(false, cx));
+    assert_eq!(checks(&app), 0);
+    click(&mut app, "check-updates");
+    assert_eq!(checks(&app), 1);
+    app.event(Event::UpdateChecked(Ok(None)));
+    assert!(!there(&mut app, "update"));
 }

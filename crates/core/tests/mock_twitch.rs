@@ -321,6 +321,7 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         id: format!("{http}/oauth2"),
         eventsub,
         public_badges: format!("{http}/public"),
+        ..Default::default()
     };
     // An expired access token, so start-up has to renew it.
     let store = Arc::new(InMemory::with(Tokens { access: "old".into(), refresh: "once".into() }));
@@ -662,6 +663,7 @@ fn badges_have_pictures_without_signing_in() {
         id: format!("{http}/oauth2"),
         eventsub: "ws://127.0.0.1:1".into(),
         public_badges: format!("{http}/public"),
+        ..Default::default()
     };
     let home = temp("public-badges");
     let store = Arc::new(InMemory::default());

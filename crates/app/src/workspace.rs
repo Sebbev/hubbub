@@ -550,6 +550,18 @@ impl Workspace {
         cx.notify();
     }
 
+    fn show_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_none() {
+            self.show_settings(window, cx);
+        }
+        if let Some(view) = &self.settings {
+            view.update(cx, |view, cx| {
+                view.show_updates();
+                cx.notify();
+            });
+        }
+    }
+
     fn toggle_side(&mut self, side: Option<Side>, window: &mut Window, cx: &mut Context<Self>) {
         self.side = side;
         if self.side.is_none() {
@@ -743,6 +755,15 @@ impl Workspace {
             .items_center()
             .gap(px(2.))
             .pr(px(6.))
+            .when_some(hub.updates.release.as_ref(), |d, release| {
+                let text = format!("Version {} is out", release.version);
+                d.child(
+                    ui::icon_button("update", "download", text, &p)
+                        .debug_selector(|| "update".into())
+                        .bg(p.accent.opacity(0.3))
+                        .on_click(cx.listener(|this, _, window, cx| this.show_updates(window, cx))),
+                )
+            })
             .when(hub.streaming(), |d| {
                 d.child(
                     ui::icon_button("streaming", "eye-off", "Streamer mode is on", &p)

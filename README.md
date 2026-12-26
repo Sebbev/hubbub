@@ -74,6 +74,11 @@ says what it needs:
 
 The version is the one in `Cargo.toml`, and for macOS also in `scripts/bundle-macos.sh`.
 
+Hubbub looks for newer versions among this repository's releases. On Windows it can install
+them itself, but only if the installer is signed with the release key, whose public half is in
+`crates/core/release.pub`. `scripts\release-windows.ps1` builds and signs one, and says how to
+make the key the first time.
+
 ## Test
 
     cargo test --workspace

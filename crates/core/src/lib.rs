@@ -18,6 +18,7 @@ pub mod message;
 pub mod rules;
 pub mod settings;
 pub mod sim;
+pub mod update;
 pub mod vote;
 
 pub use emotes::{Emote, EmoteIndex, Provider};
@@ -39,6 +40,10 @@ pub struct Endpoints {
     pub eventsub: String,
     /// A public copy of Twitch's badge lists, for when nobody is signed in.
     pub public_badges: String,
+    /// Where the newest release of this app is described.
+    pub updates: String,
+    /// What installers have to be signed with. Without it none is installed.
+    pub update_key: Option<String>,
 }
 
 impl Endpoints {
@@ -51,6 +56,8 @@ impl Endpoints {
             id: format!("{http}/oauth2"),
             eventsub: format!("ws://127.0.0.1:{port}/eventsub"),
             public_badges: format!("{http}/chat/badges"),
+            updates: format!("{http}/releases/latest"),
+            update_key: None,
         }
     }
 }
@@ -63,6 +70,8 @@ impl Default for Endpoints {
             id: "https://id.twitch.tv/oauth2".into(),
             eventsub: "wss://eventsub.wss.twitch.tv/ws".into(),
             public_badges: "https://api.ivr.fi/v2/twitch/badges".into(),
+            updates: "https://api.github.com/repos/Sebbev/hubbub/releases/latest".into(),
+            update_key: update::release_key(),
         }
     }
 }

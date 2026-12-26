@@ -5,6 +5,7 @@ use crate::{
     hub::{Hub, SignIn, human, parse_duration},
     keys::{SHORTCUTS, current, pretty},
     ui::{self, Look},
+    updates,
 };
 use chat_core::{
     Command, Settings,
@@ -32,9 +33,10 @@ enum Section {
     Chats,
     Moderation,
     Shortcuts,
+    Updates,
 }
 
-const SECTIONS: [(Section, &str); 8] = [
+const SECTIONS: [(Section, &str); 9] = [
     (Section::Account, "Account"),
     (Section::Appearance, "Appearance"),
     (Section::Notifications, "Notifications"),
@@ -43,6 +45,7 @@ const SECTIONS: [(Section, &str); 8] = [
     (Section::Chats, "Chats and logs"),
     (Section::Moderation, "Moderation"),
     (Section::Shortcuts, "Shortcuts"),
+    (Section::Updates, "Updates"),
 ];
 
 pub enum SettingsEvent {
@@ -166,6 +169,10 @@ impl SettingsView {
             _recorder: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn show_updates(&mut self) {
+        self.section = Section::Updates;
     }
 
     pub fn demo(&mut self, section: usize) {
@@ -811,6 +818,7 @@ impl Render for SettingsView {
                 }))
         });
         let nav: Vec<_> = nav.collect();
+        let automatic = self.hub.read(cx).settings.check_for_updates;
         let body = match self.section {
             Section::Account => self.account(cx),
             Section::Appearance => self.appearance(cx),
@@ -820,6 +828,11 @@ impl Render for SettingsView {
             Section::Chats => self.chats(cx),
             Section::Moderation => self.moderation(cx),
             Section::Shortcuts => self.shortcuts(cx),
+            Section::Updates => updates::section(
+                &self.hub,
+                self.toggle("auto-update", automatic, |s, on| s.check_for_updates = on),
+                cx,
+            ),
         };
         div()
             .occlude()

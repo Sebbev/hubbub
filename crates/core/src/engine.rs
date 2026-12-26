@@ -19,10 +19,12 @@ use crate::{
     rules::Rules,
     settings::Paths,
     tokenize,
+    update::{self, Release},
 };
 use anyhow::{Result, anyhow};
 use std::{
     collections::{BTreeSet, HashMap},
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -87,9 +89,17 @@ pub enum Command {
         height: u32,
     },
     ReloadEmotes(String),
+    CheckForUpdate,
+    DownloadUpdate(Release),
 }
 
 pub enum Event {
+    /// The newest release, if it is newer than this one.
+    UpdateChecked(Result<Option<Release>>),
+    /// In percent.
+    UpdateProgress(u8),
+    /// Where the checked installer is.
+    UpdateDownloaded(Result<PathBuf>),
     Connection {
         connected: bool,
     },
@@ -464,6 +474,24 @@ impl State {
                 let result = helix.show(&action).await;
                 Event::Shown { action, result }
             }),
+            Command::CheckForUpdate => {
+                let (http, url) = (self.http.clone(), self.ends.updates.clone());
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    let result = update::check(&http, &url, update::CURRENT).await;
+                    events.send(Event::UpdateChecked(result)).ok();
+                });
+            }
+            Command::DownloadUpdate(release) => {
+                let (http, folder) = (self.http.clone(), self.paths.updates.clone());
+                let key = self.ends.update_key.clone().unwrap_or_default();
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    let progress = |percent| drop(events.send(Event::UpdateProgress(percent)));
+                    let result = update::download(&http, &release, &key, &folder, progress).await;
+                    events.send(Event::UpdateDownloaded(result)).ok();
+                });
+            }
             Command::AddMarker => {
                 self.ask(|helix| async move { Event::Marked(helix.marker().await) });
             }

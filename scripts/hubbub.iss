@@ -47,8 +47,16 @@ Root: HKCU; Subkey: "Software\Classes\AppUserModelId\hubbub"; Flags: dontcreatek
 
 [Run]
 Filename: "{app}\hubbub.exe"; Description: "Start {#Name}"; Flags: nowait postinstall skipifsilent
+; After an update that was started from Hubbub.
+Filename: "{app}\hubbub.exe"; Flags: nowait; Check: IsUpdate
 
 [Code]
+{ Hubbub passes this when it updates itself, right before it closes. }
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:update|0}') = '1';
+end;
+
 { Stops the installed copy only, not one running from another folder. The player
   stops by itself when Hubbub does, but its files are in use until then. }
 function CloseHubbub: Boolean;
@@ -74,6 +82,8 @@ begin
         Result := True;
         Exit;
       end;
+      { Hubbub saves its logs on the way out, so it gets time to finish. }
+      if not IsUpdate or (Round > 12) then
       for I := 0 to Found.Count - 1 do
         { It may have stopped by itself in the meantime. }
         try

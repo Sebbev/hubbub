@@ -9,6 +9,7 @@ use crate::{
     previews::Previews,
     row::{self, Row, RowStyle},
     theme::{self, Palette},
+    updates::Updates,
 };
 use chat_core::{
     Command, Emote, EmoteIndex, Event, Message, MessageLog, Settings,
@@ -181,6 +182,9 @@ pub struct Hub {
     pub channels: BTreeMap<String, Entity<Channel>>,
     pub sign_in: SignIn,
     pub connected: bool,
+    pub updates: Updates,
+    /// Whether this copy can replace itself with a newer one.
+    pub can_install: bool,
     pub images: Rc<RefCell<ImageStore>>,
     pub themes: Vec<Palette>,
     pub palette: Palette,
@@ -260,6 +264,8 @@ impl Hub {
                 channels: BTreeMap::new(),
                 sign_in: SignIn::Out,
                 connected: false,
+                updates: Updates::default(),
+                can_install: false,
                 themes,
                 mentions: VecDeque::new(),
                 queue: Vec::new(),
@@ -835,6 +841,9 @@ impl Hub {
             | Event::Categories { .. }
             | Event::Marked(_)
             | Event::PastActivity(_)) => self.own_event(event),
+            event @ (Event::UpdateChecked(_)
+            | Event::UpdateProgress(_)
+            | Event::UpdateDownloaded(_)) => self.update_event(event, cx),
             Event::Shown { action, result } => self.shown(action, result, cx),
             Event::Done { channel, action, label } => self.done(channel, action, label, cx),
             Event::Failed { channel, action, text } => {

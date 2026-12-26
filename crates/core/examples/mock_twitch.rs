@@ -1,6 +1,8 @@
 //! A busy fake Twitch on this computer, for trying sending and mod tools:
 //!   cargo run --example mock_twitch -- 7788 3     (port, messages per second)
 //!   CHAT_MOCK=7788 CHAT_HOME=/tmp/chat cargo run -p app
+//! With CHAT_RELEASE=<path to a HubbubSetup-x.y.z.exe> it also offers that as an
+//! update, and prints the CHAT_UPDATE_KEY that a debug build needs to accept it.
 
 use chat_core::sim::Rng;
 use futures_util::{SinkExt, StreamExt};
@@ -51,6 +53,9 @@ async fn main() -> anyhow::Result<()> {
     let port: u16 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(7788);
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     println!("mock Twitch on 127.0.0.1:{port}");
+    if let Some(release) = release() {
+        println!("CHAT_UPDATE_KEY={}", release.key);
+    }
     let (chat, _) = broadcast::channel::<String>(4096);
     let chat = Arc::new(chat);
     loop {
@@ -69,6 +74,65 @@ async fn main() -> anyhow::Result<()> {
             }
         });
     }
+}
+
+struct Release {
+    name: String,
+    version: String,
+    key: String,
+    signature: String,
+    installer: Vec<u8>,
+}
+
+fn release() -> Option<&'static Release> {
+    static RELEASE: std::sync::OnceLock<Option<Release>> = std::sync::OnceLock::new();
+    let make = || {
+        let path = std::path::PathBuf::from(std::env::var_os("CHAT_RELEASE")?);
+        let name = path.file_name()?.to_str()?.to_owned();
+        let version = name.strip_prefix("HubbubSetup-")?.strip_suffix(".exe")?.to_owned();
+        let installer = std::fs::read(&path).ok()?;
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(Default::default()).ok()?;
+        let text = format!("hubbub {version}");
+        let signature =
+            minisign::sign(Some(&pair.pk), &pair.sk, &installer[..], Some(&text), None).ok()?;
+        let key = pair.pk.to_base64();
+        Some(Release { name, version, key, signature: signature.into_string(), installer })
+    };
+    RELEASE.get_or_init(make).as_ref()
+}
+
+/// GitHub's part of an update: what the newest release is, and its files.
+async fn update(call: &str, stream: &mut TcpStream) {
+    let path = call.split_whitespace().nth(1).unwrap_or_default();
+    let body = release().and_then(|r| {
+        let port = std::env::args().nth(1).unwrap_or("7788".into());
+        let asset = |name: &str| {
+            let url = format!("http://127.0.0.1:{port}/releases/file/{name}");
+            json!({"name": name, "browser_download_url": url})
+        };
+        let signature = format!("{}.minisig", r.name);
+        match path.rsplit('/').next()? {
+            "latest" => Some(
+                json!({
+                    "tag_name": format!("v{}", r.version),
+                    "html_url": "https://example.com/release",
+                    "body": "Hubbub can now update itself.\nPolls no longer lose what you wrote.",
+                    "assets": [asset(&r.name), asset(&signature)],
+                })
+                .to_string()
+                .into_bytes(),
+            ),
+            name if name == r.name => Some(r.installer.clone()),
+            name if name == signature => Some(r.signature.clone().into_bytes()),
+            _ => None,
+        }
+    });
+    let status = if body.is_some() { "200 OK" } else { "404 Not Found" };
+    let body = body.unwrap_or_default();
+    let head =
+        format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    stream.write_all(head.as_bytes()).await.ok();
+    stream.write_all(&body).await.ok();
 }
 
 fn chat_line(channel: &str, id: u64, who: usize, text: &str) -> String {
@@ -234,6 +298,9 @@ async fn http(mut stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
     let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let mut data = json!([]);
     let mut answer = None;
+    if call.contains("/releases/") {
+        return update(&call, &mut stream).await;
+    }
     if call.contains("/oauth2/authorize") {
         // The approval page: a button that goes back to the app.
         let address = call.split_whitespace().nth(1).unwrap_or_default();

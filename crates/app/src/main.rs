@@ -23,6 +23,7 @@ mod tests;
 mod theme;
 mod tray;
 mod ui;
+mod updates;
 mod votes;
 mod windows;
 mod workspace;
@@ -46,7 +47,7 @@ const ICONS: &[(&str, &[u8])] = icons!(
     "clapperboard" "bookmark" "heart" "star" "gift" "gem" "users" "sparkles" "megaphone"
     "plus" "x" "settings" "search" "at-sign" "shield" "columns-2" "external-link" "ellipsis"
     "reply" "copy" "user" "bell-off" "undo-2" "circle-x" "circle-alert" "trash" "tv" "rotate-cw"
-    "radio" "bell" "eye-off"
+    "radio" "bell" "eye-off" "download"
     // The title bar asks for these by name, everywhere but on macOS.
     "window-minimize" "window-maximize" "window-restore" "window-close"
 );
@@ -69,7 +70,13 @@ fn environment() -> (Paths, Endpoints, Arc<dyn TokenStore>) {
     let paths = Paths::from_env();
     if let Some(port) = std::env::var("CHAT_MOCK").ok().and_then(|p| p.parse().ok()) {
         let tokens = Tokens { access: "good".into(), refresh: "once".into() };
-        return (paths, Endpoints::local_mock(port), Arc::new(InMemory::with(tokens)));
+        let mut ends = Endpoints::local_mock(port);
+        // The stand-in signs its release with a key of its own. Never in a copy
+        // that people get.
+        if cfg!(debug_assertions) {
+            ends.update_key = std::env::var("CHAT_UPDATE_KEY").ok();
+        }
+        return (paths, ends, Arc::new(InMemory::with(tokens)));
     }
     let store: Arc<dyn TokenStore> = if std::env::var_os("CHAT_HOME").is_some() {
         Arc::new(InMemory::default())
@@ -83,6 +90,7 @@ fn main() {
     let (paths, ends, store) = environment();
     #[cfg(windows)]
     let Some(mut opened_again) = instance::only(&paths.settings) else { return };
+    let has_key = ends.update_key.is_some();
     let loaded = Settings::load(&paths.settings);
     let settings = loaded.as_ref().ok().cloned().unwrap_or_default();
     let (engine, mut events) =
@@ -96,6 +104,7 @@ fn main() {
         gpui_component::init(cx);
         let commands = engine.clone();
         let hub = Hub::install(paths, loaded, Rc::new(move |c| commands.send(c)), cx);
+        hub.update(cx, |hub, _| hub.can_install = has_key && updates::installed());
 
         cx.spawn({
             let hub = hub.clone();
@@ -146,6 +155,17 @@ fn main() {
                 loop {
                     cx.background_executor().timer(Duration::from_secs(60)).await;
                     hub.read_with(cx, |hub, _| hub.check_live());
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn({
+            let hub = hub.clone();
+            async move |cx| {
+                loop {
+                    hub.update(cx, |hub, cx| hub.check_for_update(false, cx));
+                    cx.background_executor().timer(Duration::from_secs(24 * 60 * 60)).await;
                 }
             }
         })
