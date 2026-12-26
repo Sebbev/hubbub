@@ -18,6 +18,7 @@ use gpui::{
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     ops::Range,
     rc::Rc,
     sync::Arc,
@@ -39,6 +40,8 @@ pub struct RowStyle {
     pub animation: Animation,
     /// Don't show what removed messages said.
     pub hide_removed: bool,
+    /// What the user wrote about people, by ID.
+    pub notes: HashMap<String, String>,
 }
 
 impl RowStyle {
@@ -60,6 +63,8 @@ pub enum Hit {
     Emote(Arc<Emote>),
     /// The badge's title.
     Badge(String),
+    /// What the user wrote about them.
+    Note(String),
 }
 
 enum Kind_ {
@@ -68,6 +73,8 @@ enum Kind_ {
     Chip(Rc<ShapedLine>, Hsla),
     Emote(Arc<Emote>),
     Badge(Arc<BadgeArt>),
+    /// Marks someone the user wrote a note about.
+    Note,
 }
 
 struct Piece {
@@ -522,6 +529,10 @@ impl<'a> Builder<'a> {
                 self.badge(badge);
             }
         }
+        if let Some(note) = style.notes.get(&message.user.id) {
+            let size = (style.font_size * 1.05).round();
+            self.place(size, size, px(4.), Kind_::Note, Some(Hit::Note(note.clone())), None);
+        }
         let color = readable(message.color, p);
         let action = message.kind == Kind::Action;
         self.text(&written_name(message), FontWeight::BOLD, color, Some(Hit::User));
@@ -705,6 +716,11 @@ impl Element for RowElement {
                         let image = picture.image.clone();
                         window.paint_image(area, area, Corners::default(), image, 0, false).ok();
                     }
+                }
+                Kind_::Note => {
+                    let (path, turn) = ("icons/sticky-note.svg".into(), Default::default());
+                    let color = self.style.palette.warning;
+                    window.paint_svg(area, path, None, turn, color, cx).ok();
                 }
                 Kind_::Emote(emote) => {
                     let height = (f32::from(piece.height) * scale).ceil() as u32;

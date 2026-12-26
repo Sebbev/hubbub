@@ -252,6 +252,8 @@ impl ChatPane {
         let channel = self.channel.read(cx);
         if channel.style.revision != self.style {
             self.style = channel.style.revision;
+            // It may be about to show on stream, or no longer be true.
+            self.hover = None;
             self.list.remeasure();
         }
         let (added, dropped, len) = (channel.added, channel.dropped, channel.log.len());
@@ -486,7 +488,7 @@ impl ChatPane {
         cx: &mut Context<Self>,
     ) {
         match hit {
-            Some(Hit::User) => {
+            Some(Hit::User | Hit::Note(_)) => {
                 let user = row.message.borrow().user.clone();
                 self.open_card(user, cx);
             }
@@ -517,6 +519,7 @@ impl ChatPane {
         let label = match hit {
             Some(Hit::Emote(e)) => Some(format!("{} · {}", e.name, e.provider.label())),
             Some(Hit::Badge(title)) => Some(title),
+            Some(Hit::Note(note)) => Some(note),
             Some(Hit::Link(url)) => Some(url),
             _ => None,
         };
@@ -533,6 +536,11 @@ impl ChatPane {
     pub fn drawn(&self, number: u64) -> Bounds<Pixels> {
         let drawn = self.drawn.borrow();
         drawn.iter().find(|d| d.number == number).expect("on the screen").bounds
+    }
+
+    #[cfg(test)]
+    pub fn hover_text(&self) -> Option<String> {
+        self.hover.as_ref().map(|(text, _)| text.clone())
     }
 
     #[cfg(test)]

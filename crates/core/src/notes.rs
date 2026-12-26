@@ -42,6 +42,11 @@ impl Notes {
         self.by_id.get(user_id).map(|note| note.text.as_str())
     }
 
+    /// All of them, by the ID of who they are about.
+    pub fn all(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.by_id.iter().map(|(id, note)| (id.as_str(), note.text.as_str()))
+    }
+
     /// Saves right away. An empty text removes the note.
     pub fn set(&mut self, user: &User, text: &str) -> Result<()> {
         let text: String = text.trim().chars().take(MAX_NOTE).collect();
@@ -85,6 +90,7 @@ mod tests {
         notes.set(&user("8", "Eve"), &"å".repeat(MAX_NOTE + 9)).unwrap();
         let notes = Notes::load(&path).unwrap();
         assert_eq!(notes.get("7"), None);
+        assert!(notes.all().map(|(id, _)| id).eq(["8"]));
         assert_eq!(notes.get("8").unwrap().chars().count(), MAX_NOTE);
 
         fs::write(&path, "[8]\nname =").unwrap();

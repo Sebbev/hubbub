@@ -1823,3 +1823,41 @@ fn text_in_the_chat_can_be_selected(cx: &mut TestAppContext) {
     assert!(text.starts_with("bob: hello there\neve: hi\n"), "{text}");
     assert_eq!(text.lines().count(), newest as usize);
 }
+
+#[gpui::test]
+fn people_with_a_note_are_marked(cx: &mut TestAppContext) {
+    let mut app = start("noted", &[&["ann"]], cx);
+    app.sign_in();
+    app.say("ann", "1", "bob", "hello");
+    app.say("ann", "2", "eve", "hi");
+    app.hub.update(app.cx, |hub, cx| hub.change(cx, |s| s.appearance.timestamps = false));
+    // The mark is the first thing in the row then, where the name is otherwise.
+    let hover = |app: &mut App, number: u64| {
+        app.draw();
+        let row = app.pane().read_with(app.cx, |pane, _| pane.drawn(number));
+        let at = gpui::point(row.left() + px(18.), row.center().y);
+        app.cx.simulate_mouse_move(at + gpui::point(px(300.), px(0.)), None, Modifiers::default());
+        app.cx.simulate_mouse_move(at, None, Modifiers::default());
+        app.draw();
+        (app.pane().read_with(app.cx, |pane, _| pane.hover_text()), at)
+    };
+    assert_eq!(hover(&mut app, 0).0, None);
+    let user = User { id: "id-bob".into(), login: "bob".into(), name: "bob".into() };
+    app.hub.update(app.cx, |hub, cx| hub.set_note(&user, "plays bass", cx));
+    assert_eq!(hover(&mut app, 1).0, None, "only bob has one");
+    let (text, at) = hover(&mut app, 0);
+    assert_eq!(text.as_deref(), Some("plays bass"));
+
+    app.hub.update(app.cx, |hub, cx| hub.change(cx, |s| s.streamer_mode = StreamerMode::On));
+    app.draw();
+    let shown = app.pane().read_with(app.cx, |pane, _| pane.hover_text());
+    assert_eq!(shown, None, "goes away without moving the mouse");
+    assert_eq!(hover(&mut app, 0).0, None);
+
+    app.hub.update(app.cx, |hub, cx| hub.change(cx, |s| s.streamer_mode = StreamerMode::Off));
+    app.draw();
+    app.cx.simulate_click(at, Modifiers::default());
+    assert!(app.pane().read_with(app.cx, |pane, _| pane.user_card().is_some()));
+    app.hub.update(app.cx, |hub, cx| hub.set_note(&user, "", cx));
+    assert_eq!(hover(&mut app, 0).0, None);
+}

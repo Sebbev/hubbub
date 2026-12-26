@@ -356,11 +356,23 @@ impl Hub {
         self.notes.as_ref().map(|notes| notes.get(user_id).unwrap_or_default())
     }
 
+    /// By the ID of who they are about. None while viewers could see them.
+    fn shown_notes(&self) -> HashMap<String, String> {
+        let notes = self.notes.as_ref().filter(|_| !self.streaming());
+        let all = notes.into_iter().flat_map(Notes::all);
+        all.map(|(id, text)| (id.to_owned(), text.to_owned())).collect()
+    }
+
     pub fn set_note(&mut self, user: &User, text: &str, cx: &mut Context<Self>) {
         let Some(notes) = &mut self.notes else { return };
+        let before = notes.get(&user.id).map(str::to_owned);
         if let Err(error) = notes.set(user, text) {
             self.problems.push(format!("The note could not be saved: {error:#}"));
             cx.notify();
+        }
+        if before.as_deref() != self.notes.as_ref().and_then(|notes| notes.get(&user.id)) {
+            // The chat marks who has one.
+            self.restyle(cx);
         }
         cx.emit(HubEvent::Noted(user.id.clone()));
     }
@@ -471,6 +483,7 @@ impl Hub {
             alternate: a.alternate_rows,
             animation: channel.animation.unwrap_or(a.animation),
             hide_removed: self.streaming(),
+            notes: self.shown_notes(),
         }
     }
 
