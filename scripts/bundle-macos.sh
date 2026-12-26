@@ -11,6 +11,7 @@ rm -rf target/new
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp crates/app/assets/logo/hubbub.icns "$APP/Contents/Resources/hubbub.icns"
 cp target/release/hubbub "$APP/Contents/MacOS/hubbub"
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

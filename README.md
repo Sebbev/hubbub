@@ -2,13 +2,29 @@
 
 # Hubbub
 
-A native chat app for Twitch in Rust and [GPUI](https://www.gpui.rs).
+A native chat app for Twitch, for viewers, moderators and streamers. Written in Rust with
+[GPUI](https://www.gpui.rs), for Windows and macOS. More at [hubbub.chat](https://hubbub.chat).
+
+![Two chats side by side, with one message picked and the keys that act on it](site/src/lib/assets/target.png)
+
+- **Chat:** tabs and split views, with emotes from Twitch, BetterTTV, FrankerFaceZ and 7TV.
+  Mentions, search, saved logs, your own commands, and a list of who is live.
+- **Moderate:** pick a message and time out, ban, remove or undo with single keys. AutoMod holds
+  and unban requests from all your channels are in one queue.
+- **Stream:** change title, category and chat modes, follow what happens in one list, and run
+  ads, raids, shoutouts, polls and predictions. Streamer mode hides private things while OBS runs.
+
+It is an early version. There are no downloads yet, so you build it yourself, and Linux
+hasn't been tried.
+
+## Parts
 
 - `crates/core`: connections, emotes, badges, logs, sign-in and moderation. No UI, so mobile can use it later.
 - `crates/app`: the desktop app.
 - `crates/player`: Twitch's web player with its own saved sign-in. On macOS the app shows it beside the chats; elsewhere it is a window and process of its own.
 - `crates/player_link`: how the player behaves in either place, and the messages between it and the app.
-- `crates/stress`: the frame-rate test from step 1.
+- `crates/stress`: a frame-rate test with thousands of messages.
+- `site`: the website.
 
 ## Run
 
@@ -75,3 +91,18 @@ The app's name and ID are set in `crates/core/src/lib.rs`, `scripts/bundle-macos
 `scripts/hubbub.iss`.
 
 The icons come from `scripts/make-icons.py`; run it on a Mac after changing the logo.
+
+## Contribute
+
+Bug reports and ideas are welcome as issues. Please open one before starting on a larger
+change. Run `cargo fmt --all` and the tests before sending a pull request. Try sending and
+moderating against the stand-in, not in someone's real chat.
+
+Security problems go [here](SECURITY.md) instead.
+
+## License
+
+[GPL-3.0](LICENSE). The icons are from [Lucide](https://lucide.dev), under
+[their own license](crates/app/assets/icons/LICENSE).
+
+Hubbub isn't made or endorsed by Twitch. Twitch is a trademark of Twitch Interactive, Inc.
