@@ -1,10 +1,10 @@
-import { origin } from '#lib/site.js';
+import { listed, origin } from '#lib/site.js';
 
 export const prerender = true;
 
 export function GET() {
-	const text = origin
-		? `User-agent: *\nAllow: /\n\nSitemap: ${origin}/sitemap.xml\n`
-		: 'User-agent: *\nDisallow: /\n';
+	// A copy must stay readable, or search engines never see its noindex tag.
+	const sitemap = listed ? `\nSitemap: ${origin}/sitemap.xml\n` : '';
+	const text = `User-agent: *\nAllow: /\n${sitemap}`;
 	return new Response(text, { headers: { 'Content-Type': 'text/plain' } });
 }

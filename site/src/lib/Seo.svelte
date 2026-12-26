@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { downloads, origin } from '#lib/site.js';
+	import { downloads, listed, origin } from '#lib/site.js';
 
 	type Props = { title: string; description: string; app?: boolean };
 	let { title, description, app = false }: Props = $props();
 
-	const url = $derived(origin && origin + page.url.pathname);
+	const url = $derived(origin + page.url.pathname);
 	const facts = $derived({
 		'@context': 'https://schema.org',
 		'@type': 'SoftwareApplication',
@@ -13,7 +13,8 @@
 		description,
 		applicationCategory: 'CommunicationApplication',
 		operatingSystem: 'Windows, macOS',
-		...(url && { url, image: `${origin}/og.png` }),
+		url,
+		image: `${origin}/og.png`,
 		...(downloads.windows && { downloadUrl: downloads.windows })
 	});
 	// "<" could otherwise end the script early.
@@ -27,14 +28,14 @@
 	<meta property="og:type" content="website" />
 	<meta property="og:title" content={title} />
 	<meta property="og:description" content={description} />
-	{#if url}
+	<meta property="og:url" content={url} />
+	<meta property="og:image" content="{origin}/og.png" />
+	<meta property="og:image:width" content="1200" />
+	<meta property="og:image:height" content="630" />
+	<meta property="og:image:alt" content="Hubbub, all your Twitch chats side by side" />
+	<meta name="twitter:card" content="summary_large_image" />
+	{#if listed}
 		<link rel="canonical" href={url} />
-		<meta property="og:url" content={url} />
-		<meta property="og:image" content="{origin}/og.png" />
-		<meta property="og:image:width" content="1200" />
-		<meta property="og:image:height" content="630" />
-		<meta property="og:image:alt" content="Hubbub, all your Twitch chats side by side" />
-		<meta name="twitter:card" content="summary_large_image" />
 	{:else}
 		<meta name="robots" content="noindex" />
 	{/if}

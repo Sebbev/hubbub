@@ -3,6 +3,7 @@ WORKDIR /site
 COPY package.json bun.lock .npmrc ./
 RUN bun install --frozen-lockfile
 COPY . .
+ARG ORIGIN
 RUN bun run build
 
 FROM caddy:2-alpine

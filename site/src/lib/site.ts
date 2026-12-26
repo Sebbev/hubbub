@@ -1,8 +1,10 @@
-/**
- * The site's address without a slash at the end, used for the sitemap and links
- * from search engines. Set it to null to ask search engines to stay away.
- */
-export const origin: string | null = 'https://hubbub.chat';
+const home = 'https://hubbub.chat';
+
+/** Where this copy of the site is served, without a slash at the end. */
+export const origin = __ORIGIN__ || home;
+
+/** Search engines may only list the real site, not a copy at a test address. */
+export const listed = origin === home;
 
 /** Put the address of each installer here once it is published. */
 export const downloads: {
