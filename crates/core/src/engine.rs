@@ -10,7 +10,7 @@ use crate::{
     badges::{self, BadgeIndex},
     emotes::{self, Loaded},
     eventsub::{self, ModEvent},
-    helix::{Category, Helix, LiveList, ModAction, MyStream, Stream},
+    helix::{Category, Helix, LiveList, ModAction, MyStream, ShowAction, Shown, Stream},
     images::{self, Decoded},
     irc::{self, IrcEvent, Line},
     logs::{self, LogWriter},
@@ -73,6 +73,7 @@ pub enum Command {
     FindCategories(String),
     /// Marks this moment in the recording of the user's stream.
     AddMarker,
+    Show(ShowAction),
     /// `key` comes back with the result.
     LoadImage {
         key: String,
@@ -183,6 +184,11 @@ pub enum Event {
     Categories {
         query: String,
         found: Vec<Category>,
+    },
+    /// The answer to [`Command::Show`].
+    Shown {
+        action: ShowAction,
+        result: Result<Shown>,
     },
     /// How many seconds into the stream the marker is.
     Marked(Result<u64>),
@@ -453,6 +459,10 @@ impl State {
                 // Typing on asks again, so a failure doesn't matter.
                 let found = helix.categories(&query).await.unwrap_or_default();
                 Event::Categories { query, found }
+            }),
+            Command::Show(action) => self.ask(|helix| async move {
+                let result = helix.show(&action).await;
+                Event::Shown { action, result }
             }),
             Command::AddMarker => {
                 self.ask(|helix| async move { Event::Marked(helix.marker().await) });

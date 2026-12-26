@@ -6,7 +6,7 @@ use chat_core::{
     auth::{InMemory, Session, SignIn, TokenStore, Tokens, Tools},
     badges::Badge,
     eventsub::ModEvent,
-    helix::{Category, ChatMode, Helix, LiveList, ModAction},
+    helix::{Ads, Category, ChatMode, Helix, LiveList, ModAction, ShowAction},
     logs,
     settings::Paths,
 };
@@ -124,6 +124,19 @@ fn answer(call: &str, body: &str, authorized: bool) -> (u16, Value) {
     if call.contains("/streams?user_id=1") {
         let live = json!({"viewer_count": 3, "started_at": "2026-01-02T03:04:05Z"});
         return (200, json!({"data": [live]}));
+    }
+    if call.starts_with("GET /helix/channels/ads?broadcaster_id=1") {
+        let ads = json!({"next_ad_at": 1_700_000_000, "duration": 60, "snooze_count": 2});
+        return (200, json!({"data": [ads]}));
+    }
+    if call.starts_with("POST /helix/channels/commercial") {
+        return (200, json!({"data": [{"length": 30, "message": "", "retry_after": 480}]}));
+    }
+    if call.contains("/chat/shoutouts") {
+        return (429, json!({"message": "Wait for the cooldown"}));
+    }
+    if call.starts_with("DELETE /helix/raids") {
+        return (429, json!({"message": "Too Many Requests"}));
     }
     if call.contains("/search/categories?query=che+ss") || call.contains("query=che%20ss") {
         return (200, json!({"data": [{"id": "7", "name": "Chess"}]}));
@@ -259,6 +272,22 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         let mut follow = json!({"subscription": {"type": "channel.follow"}, "event": event});
         follow = json!({"metadata": {"message_type": "notification", "message_id": "f1"},
                         "payload": follow});
+        // Raids that come in and go out only differ in what was asked for.
+        let raid = |id: &str, from: &str| {
+            let event = json!({
+                "from_broadcaster_user_id": from, "from_broadcaster_user_login": "x",
+                "from_broadcaster_user_name": "X", "to_broadcaster_user_name": "Eve", "viewers": 4
+            });
+            let side = if from == "1" { "from" } else { "to" };
+            let other = if from == "1" { "to" } else { "from" };
+            let condition = json!({format!("{side}_broadcaster_user_id"): "1",
+                                   format!("{other}_broadcaster_user_id"): ""});
+            json!({"metadata": {"message_type": "notification", "message_id": id},
+                   "payload": {"subscription": {"type": "channel.raid", "condition": condition},
+                               "event": event}})
+        };
+        ws.send(Ws::text(raid("r1", "1").to_string())).await.unwrap();
+        ws.send(Ws::text(raid("r2", "8").to_string())).await.unwrap();
         // Twitch may send the same one twice.
         for _ in 0..2 {
             ws.send(Ws::text(follow.to_string())).await.unwrap();
@@ -315,6 +344,7 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         assert_eq!(mine.on_air.unwrap().viewers, 3);
         assert_eq!((mine.modes.slow, mine.modes.followers), (Some(30), Some(0)));
         assert!(!mine.modes.emotes);
+        assert_eq!(mine.ads, Some(Ads { next_at: 1_700_000_000, length: 60, snoozes: 2 }));
 
         // The mod queue: a request from while we were away, and a live hold.
         let (mut held, mut request) = (None, None);
@@ -338,6 +368,18 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         })
         .await;
         assert_eq!(whisper, ("Eve".into(), "psst".into()));
+        let sent = until(&mut rx, |e| match e {
+            Event::ModQueue(ModEvent::RaidSent { to, viewers }) => Some((to, viewers)),
+            _ => None,
+        })
+        .await;
+        assert_eq!(sent, ("Eve".into(), 4));
+        let came = until(&mut rx, |e| match e {
+            Event::ModQueue(ModEvent::Activity(a)) => Some(a.what),
+            _ => None,
+        })
+        .await;
+        assert_eq!(came, What::Raided { viewers: 4 });
         let follow = until(&mut rx, |e| match e {
             Event::ModQueue(ModEvent::Activity(a)) => Some(a),
             _ => None,
@@ -358,6 +400,28 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
             _ => None,
         })
         .await;
+        for (action, outcome) in [
+            (ShowAction::Ad(30), Ok(("", 30, 480))),
+            (ShowAction::SnoozeAd, Ok(("", 0, 0))),
+            (ShowAction::Raid("eve".into()), Ok(("Eve", 0, 0))),
+            (ShowAction::Raid("nobody".into()), Err("There is nobody called nobody")),
+            (ShowAction::Shoutout("eve".into()), Err("Wait for the cooldown")),
+            (
+                ShowAction::CancelRaid,
+                Err("Twitch is asking us to slow down. Try again in a moment"),
+            ),
+        ] {
+            engine.send(Command::Show(action.clone()));
+            let (which, result) = until(&mut rx, |e| match e {
+                Event::Shown { action, result } => Some((action, result)),
+                _ => None,
+            })
+            .await;
+            assert_eq!(which, action);
+            let result = result.map_err(|e| e.to_string());
+            let result = result.as_ref().map(|s| (s.name.as_str(), s.seconds, s.again));
+            assert_eq!(result.map_err(|e| e.as_str()), outcome);
+        }
         engine.send(Command::AddMarker);
         let refused = until(&mut rx, |e| match e {
             Event::Marked(result) => Some(result.unwrap_err().to_string()),
@@ -508,16 +572,17 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
     assert!(!seen.iter().any(|(c, _)| c.contains("/public/")), "signed in, so Twitch is asked");
     let edit = body("PATCH /helix/channels?broadcaster_id=1");
     assert_eq!(*edit, json!({"title": "New"}), "the category stays as it is");
-    // Four event types for my own channel and for ann, seven kinds of activity, and whispers.
+    // Four event types for my own channel and for ann, seven kinds of activity, and one
+    // each for whispers, raids that go out and ad breaks.
     let asked: Vec<_> =
         seen.iter().filter(|(c, _)| c.contains("eventsub/subscriptions")).map(|(_, b)| b).collect();
-    assert_eq!(asked.len(), 16);
+    assert_eq!(asked.len(), 18);
     let raid = asked.iter().find(|b| b["type"] == "channel.raid").unwrap();
     assert_eq!(raid["condition"], json!({"to_broadcaster_user_id": "1"}));
 
     engine.flush_logs();
     let past = logs::activity(&paths.logs, "1").unwrap();
-    assert_eq!(past.len(), 1, "sent twice, kept once");
+    assert_eq!(past.len(), 2, "sent twice, kept once");
     assert_eq!(past[0].what, What::Followed);
     assert!(logs::activity(&paths.logs, "2").unwrap().is_empty(), "someone else's channel");
     let logged =

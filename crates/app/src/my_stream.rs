@@ -3,6 +3,7 @@
 
 use crate::{
     hub::{Hub, SignIn, human},
+    live::short,
     panels::ShowUser,
     row::{clock, local},
     ui::{self, Look},
@@ -11,7 +12,8 @@ use chat_core::{
     Command, Event,
     activity::{self, Activity, What},
     auth::Tools,
-    helix::{Category, ChatMode, ModAction, Modes, MyStream},
+    engine::parse_channel,
+    helix::{Ads, Category, ChatMode, LiveList, ModAction, Modes, MyStream, ShowAction, Shown},
 };
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
@@ -22,12 +24,16 @@ use gpui_component::{
     Sizable,
     input::{Input, InputEvent, InputState},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often an open panel asks again.
 const REFRESH: Duration = Duration::from_secs(30);
 /// How long to wait for more letters before looking for categories.
 const PAUSE: Duration = Duration::from_millis(250);
+
+/// Twitch sends a raid off by itself after this long.
+const RAID_WAIT: Duration = Duration::from_secs(90);
+const AD_LENGTHS: [u32; 5] = [30, 60, 90, 120, 180];
 
 /// What is known about the user's own channel.
 #[derive(Default)]
@@ -38,8 +44,12 @@ pub struct Own {
     pub problem: Option<String>,
     /// Waiting for Twitch to accept a new title or category.
     pub saving: bool,
-    /// Where the last marker is, in seconds.
-    marked: Option<u64>,
+    /// What the last button did.
+    pub note: Option<String>,
+    /// Who is about to be raided, and since when.
+    pub raid: Option<(String, Instant)>,
+    /// Until when viewers see ads.
+    ads_until: Option<Instant>,
     categories: (String, Vec<Category>),
     /// Newest first.
     pub feed: Vec<Activity>,
@@ -54,6 +64,29 @@ impl Own {
     /// Forgets everything, for another account.
     pub fn restart(&mut self, whose: String) {
         *self = Self { whose, watched: self.watched, ..Default::default() };
+    }
+
+    /// Forgets what is over. True if the panel showed seconds.
+    fn tick(&mut self) -> bool {
+        let counting = self.raid.is_some() || self.ads_until.is_some();
+        if self.raid_left().is_none() {
+            self.raid = None;
+        }
+        if self.ads_left().is_none() {
+            self.ads_until = None;
+        }
+        counting
+    }
+
+    /// Seconds until the raid goes out.
+    fn raid_left(&self) -> Option<u64> {
+        let (_, since) = self.raid.as_ref()?;
+        RAID_WAIT.checked_sub(since.elapsed()).map(|left| left.as_secs())
+    }
+
+    /// Seconds until the ads are over.
+    fn ads_left(&self) -> Option<u64> {
+        self.ads_until?.checked_duration_since(Instant::now()).map(|left| left.as_secs())
     }
 }
 
@@ -103,17 +136,86 @@ impl Hub {
             }
             Event::Categories { query, found } => own.categories = (query, found),
             Event::Marked(Ok(at)) => {
-                own.marked = Some(at);
+                let (hours, minutes, seconds) = (at / 3600, at / 60 % 60, at % 60);
+                own.note = Some(format!("Marked at {hours}:{minutes:02}:{seconds:02}"));
                 own.problem = None;
             }
             Event::Marked(Err(error)) => own.problem = Some(format!("No marker: {error:#}")),
             Event::PastActivity(past) => {
-                for activity in past {
+                for activity in past.into_iter().rev() {
                     activity::add(&mut own.feed, activity);
                 }
             }
             _ => {}
         }
+    }
+
+    /// Whether ads, raids and shoutouts work in this chat.
+    pub fn runs_show(&self, login: &str) -> bool {
+        self.account().is_some_and(|a| a.login == login && a.can_run_show())
+    }
+
+    pub fn shown(
+        &mut self,
+        action: ShowAction,
+        result: anyhow::Result<Shown>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(me) = self.account().map(|a| a.login.clone()) else { return };
+        let failed = result.is_err();
+        // The countdown in the panel says it already.
+        let counts = matches!(action, ShowAction::Raid(_));
+        let text = match result {
+            Ok(shown) => match action {
+                ShowAction::Ad(_) => {
+                    let mut text = format!("Ad break of {} started.", human(shown.seconds));
+                    if shown.again > 0 {
+                        text += &format!(" The next one can start in {}.", human(shown.again));
+                    }
+                    self.ad_break(shown.seconds);
+                    text
+                }
+                ShowAction::SnoozeAd => {
+                    self.command(Command::LoadMyStream);
+                    "The next ad comes 5 minutes later.".into()
+                }
+                ShowAction::Raid(_) => {
+                    let text = format!("Raiding {} in 90 seconds.", shown.name);
+                    self.own.raid = Some((shown.name, Instant::now()));
+                    text
+                }
+                ShowAction::CancelRaid => {
+                    self.own.raid = None;
+                    "Raid canceled.".into()
+                }
+                ShowAction::Shoutout(_) => format!("Shoutout given to {}.", shown.name),
+            },
+            Err(error) => {
+                let what = match action {
+                    ShowAction::Ad(_) => "No ad",
+                    ShowAction::SnoozeAd => "Not put off",
+                    ShowAction::Raid(_) => "No raid",
+                    ShowAction::CancelRaid => "Raid not canceled",
+                    ShowAction::Shoutout(_) => "No shoutout",
+                };
+                format!("{what}: {error:#}")
+            }
+        };
+        self.own.note = (!failed && !counts).then(|| text.clone());
+        self.own.problem = failed.then(|| text.clone());
+        self.notice(me, text, failed, cx);
+    }
+
+    pub fn raid_sent(&mut self, to: &str, viewers: u64) {
+        self.own.raid = None;
+        let viewers = format!("{viewers} viewer{}", if viewers == 1 { "" } else { "s" });
+        self.own.note = Some(format!("Raided {to} with {viewers}."));
+    }
+
+    pub fn ad_break(&mut self, seconds: u32) {
+        self.own.ads_until = Some(Instant::now() + Duration::from_secs(seconds.into()));
+        // For when the next one is due.
+        self.command(Command::LoadMyStream);
     }
 
     /// Whether this is about a chat mode in the user's own channel.
@@ -141,7 +243,18 @@ pub struct StreamPanel {
     filled: Option<(String, Category)>,
     refreshing: Option<Task<()>>,
     looking: Task<()>,
-    _subscriptions: [Subscription; 4],
+    /// Which of the two asks for more right now.
+    asking: Option<Ask>,
+    raid: Entity<InputState>,
+    /// Redraws every second while something counts down.
+    _ticking: Task<()>,
+    _subscriptions: [Subscription; 5],
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    AdLength,
+    RaidTarget,
 }
 
 impl EventEmitter<ShowUser> for StreamPanel {}
@@ -152,12 +265,26 @@ impl StreamPanel {
         hub.update(cx, |hub, cx| {
             hub.own.watched = true;
             hub.own.unseen = 0;
-            hub.own.marked = None;
+            hub.own.note = None;
             hub.own.problem = None;
             cx.notify();
         });
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
         let category = cx.new(|cx| InputState::new(window, cx).placeholder("Category"));
+        let raid = cx.new(|cx| InputState::new(window, cx).placeholder("Channel to raid"));
+        let _ticking = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let tick = this.update(cx, |this: &mut Self, cx| {
+                    if this.hub.update(cx, |hub, _| hub.own.tick()) {
+                        cx.notify();
+                    }
+                });
+                if tick.is_err() {
+                    return;
+                }
+            }
+        });
         let _subscriptions = [
             cx.observe_in(&hub, window, |this, _, window, cx| this.sync(window, cx)),
             cx.subscribe_in(&title, window, |this, _, event, _, cx| match event {
@@ -173,6 +300,15 @@ impl StreamPanel {
                 InputEvent::Change => this.look(cx),
                 _ => {}
             }),
+            cx.subscribe_in(&raid, window, |this, input, event, _, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    if let Some(login) = parse_channel(&input.read(cx).value()) {
+                        this.act(ShowAction::Raid(login), cx);
+                    }
+                }
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }),
             cx.on_release(|this, cx| {
                 this.hub.update(cx, |hub, _| hub.own.watched = false);
             }),
@@ -185,6 +321,9 @@ impl StreamPanel {
             filled: None,
             refreshing: None,
             looking: Task::ready(()),
+            asking: None,
+            raid,
+            _ticking,
             _subscriptions,
         };
         this.sync(window, cx);
@@ -314,7 +453,7 @@ impl StreamPanel {
     fn about(&self, stream: &MyStream, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = ui::palette(cx);
         let own = &self.hub.read(cx).own;
-        let (saving, marked) = (own.saving, own.marked);
+        let (saving, note) = (own.saving, own.note.clone());
         let now = chrono::Utc::now();
         let live = stream.on_air.as_ref().map(|air| {
             let since = chrono::DateTime::parse_from_rfc3339(&air.since).ok();
@@ -372,10 +511,7 @@ impl StreamPanel {
             .flex_col()
             .gap(px(8.))
             .child(state)
-            .children(marked.map(|at| {
-                let at = format!("Marked at {}:{:02}:{:02}", at / 3600, at / 60 % 60, at % 60);
-                div().text_size(px(12.)).text_color(p.success).child(at)
-            }))
+            .children(note.map(|n| div().text_size(px(12.)).text_color(p.success).child(n)))
             .child(
                 div()
                     .debug_selector(|| "stream-title".into())
@@ -416,6 +552,170 @@ impl StreamPanel {
                 )
             })
             .child(self.modes(stream.modes, cx))
+            .when(stream.on_air.is_some(), |d| d.child(self.show(stream.ads, cx)))
+    }
+
+    fn act(&mut self, action: ShowAction, cx: &mut Context<Self>) {
+        self.asking = None;
+        self.hub.read(cx).command(Command::Show(action));
+        cx.notify();
+    }
+
+    fn ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        self.asking = (self.asking != Some(ask)).then_some(ask);
+        if self.asking == Some(Ask::RaidTarget) {
+            self.hub.read(cx).command(Command::LoadLive(LiveList::Followed));
+            self.raid.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Ads and raids, which take a second click before anything happens.
+    fn show(&self, ads: Option<Ads>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = ui::palette(cx);
+        let hub = self.hub.read(cx);
+        let small = |text: String| div().text_size(px(12.)).text_color(p.dim).child(text);
+        let allowed = hub.account().is_some_and(|a| a.can_run_show());
+        let whole = div().flex().flex_col().gap(px(6.));
+        if !allowed {
+            let tools = hub.account().map(|a| a.tools()).unwrap_or_default();
+            let hub = self.hub.clone();
+            return whole
+                .child(small("Ads, raids and shoutouts need a few more permissions.".into()))
+                .child(
+                    div().flex().child(
+                        ui::button("show-tools", "Sign in again", Look::Plain, &p)
+                            .debug_selector(|| "show-tools".into())
+                            .on_click(move |_, _, cx| {
+                                hub.update(cx, |hub, cx| hub.start_sign_in(tools, cx));
+                            }),
+                    ),
+                );
+        }
+        let clock = |seconds: u64| format!("{}:{:02}", seconds / 60, seconds % 60);
+        if let (Some(left), Some((to, _))) = (hub.own.raid_left(), &hub.own.raid) {
+            return whole.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .p(px(8.))
+                    .rounded(px(6.))
+                    .bg(p.accent.opacity(0.15))
+                    .child(format!("Raiding {to} in {}", clock(left)))
+                    .child(
+                        ui::button("cancel-raid", "Cancel", Look::Danger, &p)
+                            .debug_selector(|| "cancel-raid".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.act(ShowAction::CancelRaid, cx);
+                            })),
+                    ),
+            );
+        }
+        let ads_left = hub.own.ads_left();
+        let opener = |ask: Ask, id: &'static str, label: &'static str| {
+            let look = if self.asking == Some(ask) { Look::Primary } else { Look::Plain };
+            ui::button(id, label, look, &p)
+                .debug_selector(move || id.into())
+                .on_click(cx.listener(move |this, _, window, cx| this.ask(ask, window, cx)))
+        };
+        let now = chrono::Utc::now().timestamp();
+        let next = ads.filter(|a| a.next_at > now && ads_left.is_none()).map(|ads| {
+            // To the minute, as this isn't redrawn every second.
+            let minutes = u32::try_from((ads.next_at - now + 59) / 60).unwrap_or_default();
+            let text = format!("Next ad in {}, {} long", human(minutes * 60), human(ads.length));
+            div().flex().items_center().justify_between().gap(px(8.)).child(small(text)).when(
+                ads.snoozes > 0,
+                |d| {
+                    let label = format!("+5 min ({} left)", ads.snoozes);
+                    d.child(
+                        ui::button("snooze", label, Look::Plain, &p)
+                            .debug_selector(|| "snooze".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.act(ShowAction::SnoozeAd, cx);
+                            })),
+                    )
+                },
+            )
+        });
+        let lengths = AD_LENGTHS.map(|seconds| {
+            ui::button(("ad", seconds as usize), human(seconds), Look::Primary, &p)
+                .debug_selector(move || format!("ad-{seconds}"))
+                .on_click(cx.listener(move |this, _, _, cx| this.act(ShowAction::Ad(seconds), cx)))
+        });
+        whole
+            .child(
+                div()
+                    .flex()
+                    .gap(px(5.))
+                    .when(ads.is_some() && ads_left.is_none(), |d| {
+                        d.child(opener(Ask::AdLength, "run-ad", "Run an ad"))
+                    })
+                    .child(opener(Ask::RaidTarget, "raid", "Raid someone")),
+            )
+            .children(ads_left.map(|left| small(format!("Ads for another {}", clock(left)))))
+            .when(self.asking == Some(Ask::AdLength) && ads_left.is_none(), |d| {
+                d.child(small("Your viewers see ads for:".into()))
+                    .child(div().flex().flex_wrap().gap(px(5.)).children(lengths))
+            })
+            .when(self.asking == Some(Ask::RaidTarget), |d| d.child(self.raid_targets(cx)))
+            .children(next)
+    }
+
+    /// Followed channels that are live, by what is written.
+    fn raid_targets(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = ui::palette(cx);
+        let hub = self.hub.read(cx);
+        let me = hub.account().map(|a| a.login.clone()).unwrap_or_default();
+        let written = self.raid.read(cx).value().trim().to_lowercase();
+        let live = hub.live.get(&LiveList::Followed).into_iter().flatten();
+        let live = live.filter(|s| {
+            s.login != me
+                && (s.login.contains(&written) || s.name.to_lowercase().contains(&written))
+        });
+        let found: Vec<_> = live.take(6).cloned().collect();
+        let rows = found.into_iter().enumerate().map(|(ix, stream)| {
+            let (hover, login) = (p.raised, stream.login.clone());
+            div()
+                .id(("raid-target", ix))
+                .debug_selector(move || format!("raid-target-{ix}"))
+                .flex()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(stream.name))
+                .child(div().flex_1().min_w(px(0.)).truncate().text_color(p.dim).child(stream.game))
+                .child(div().flex_none().text_color(p.dim).child(short(stream.viewers)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.act(ShowAction::Raid(login.clone()), cx);
+                }))
+        });
+        let rows: Vec<_> = rows.collect();
+        let hint = "Pick someone, or write a name and press Enter. You have 90 seconds to cancel.";
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(Input::new(&self.raid).small())
+            .when(!rows.is_empty(), |d| {
+                d.child(
+                    div()
+                        .p(px(3.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.background)
+                        .children(rows),
+                )
+            })
+            .child(div().text_size(px(12.)).text_color(p.dim).child(hint))
     }
 
     /// Who may write, each as a switch.
@@ -465,8 +765,30 @@ impl StreamPanel {
             if today { clock(activity.at_ms) } else { local(activity.at_ms, "%-d %b %H:%M") };
         let said = Some(activity.said().to_owned()).filter(|s| !s.is_empty());
         let (user, hover) = (activity.user.clone(), p.raised);
+        let hub = self.hub.read(cx);
+        let live = hub.own.stream.as_ref().is_some_and(|s| s.on_air.is_some());
+        let me = hub.account().map(|a| a.login.clone()).unwrap_or_default();
+        let can = live && !user.login.is_empty() && user.login != me && hub.runs_show(&me);
+        let shoutout = can.then(|| {
+            let login = user.login.clone();
+            // A raid is what most shoutouts are for.
+            let always = matches!(activity.what, What::Raided { .. });
+            div()
+                .flex_none()
+                .debug_selector(move || format!("shoutout-{ix}"))
+                .when(!always, |d| d.opacity(0.).group_hover("activity", |s| s.opacity(1.)))
+                .child(
+                    ui::icon_button(("shoutout", ix), "megaphone", "Give a shoutout", &p)
+                        .size(px(20.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.act(ShowAction::Shoutout(login.clone()), cx);
+                        })),
+                )
+        });
         div()
             .id(("activity", ix))
+            .group("activity")
             .debug_selector(move || format!("activity-{ix}"))
             .flex()
             .gap(px(9.))
@@ -488,6 +810,7 @@ impl StreamPanel {
                     )
                     .children(said.map(|s| div().text_size(px(12.5)).text_color(p.dim).child(s))),
             )
+            .children(shoutout)
             .child(div().flex_none().text_size(px(11.5)).text_color(p.dim).child(time))
             .when(!user.login.is_empty(), |d| {
                 d.cursor_pointer().hover(move |s| s.bg(hover)).on_click(cx.listener(

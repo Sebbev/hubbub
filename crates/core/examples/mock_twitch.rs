@@ -285,6 +285,11 @@ async fn http(mut stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
     } else if call.contains("/streams?user_id=me") {
         let since = chrono::Utc::now() - chrono::Duration::minutes(83);
         data = json!([{"viewer_count": 212, "started_at": since.to_rfc3339()}]);
+    } else if call.starts_with("GET") && call.contains("/channels/ads") {
+        let now = chat_core::now_ms() / 1000;
+        data = json!([{"next_ad_at": now + 740, "duration": 60, "snooze_count": 3}]);
+    } else if call.contains("/channels/commercial") {
+        data = json!([{"length": body["length"], "message": "", "retry_after": 480}]);
     } else if call.contains("/streams/markers") {
         data = json!([{"position_seconds": 4990}]);
     } else if call.contains("/search/categories") {

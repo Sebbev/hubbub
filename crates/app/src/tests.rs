@@ -10,10 +10,13 @@ use crate::{
 use chat_core::{
     Command, Event, Message, Settings,
     activity::{Activity, What},
-    auth::{Account, CHAT_MODES, CHAT_SCOPES, CLIPS, MOD_SCOPES, Tools, WHISPERS},
+    auth::{Account, CHAT_MODES, CHAT_SCOPES, CLIPS, MOD_SCOPES, SHOW_SCOPES, Tools, WHISPERS},
     badges::{Badge, BadgeIndex},
     eventsub::{Held, ModEvent},
-    helix::{Category, Channel, ChatMode, LiveList, ModAction, Modes, MyStream, OnAir, Stream},
+    helix::{
+        Ads, Category, Channel, ChatMode, LiveList, ModAction, Modes, MyStream, OnAir, ShowAction,
+        Shown, Stream,
+    },
     message::User,
     settings::{Paths, StreamerMode, Tab},
 };
@@ -1164,6 +1167,7 @@ fn streamers_run_their_stream_from_a_panel(cx: &mut TestAppContext) {
         category: Category { id: "7".into(), name: "Chess".into() },
         on_air: Some(OnAir { since: "2026-01-02T03:04:05Z".into(), viewers: 3 }),
         modes: Modes { slow: Some(30), ..Default::default() },
+        ads: None,
     };
     app.event(Event::MyStream(Ok(stream.clone())));
 
@@ -1250,4 +1254,103 @@ fn activity_waits_until_it_is_seen(cx: &mut TestAppContext) {
     assert_eq!(state(&app), (1, 5), "the same person signed in again");
     app.event(Event::SignedIn(account("other")));
     assert_eq!(state(&app), (0, 0));
+}
+
+#[gpui::test]
+fn ads_raids_and_shoutouts_need_a_clear_yes(cx: &mut TestAppContext) {
+    let mut app = start("show", &[&["me"], &["ann"]], cx);
+    let click = |app: &mut App, what: &'static str| {
+        app.draw();
+        let at = app.cx.debug_bounds(what).unwrap_or_else(|| panic!("no {what}")).center();
+        app.cx.simulate_click(at, Modifiers::default());
+        app.cx.run_until_parked();
+    };
+    let shown = |app: &App| {
+        let action = |c| if let Command::Show(action) = c { Some(action) } else { None };
+        app.sent.borrow_mut().drain(..).filter_map(action).collect::<Vec<_>>()
+    };
+    let account = |scopes: Vec<&str>| {
+        let scopes = scopes.iter().map(|s| s.to_string()).collect();
+        Event::SignedIn(Account { id: "me".into(), login: "me".into(), scopes })
+    };
+    let next_at = chat_core::now_ms() / 1000 + 600;
+    let stream = MyStream {
+        on_air: Some(OnAir { since: "2026-01-02T03:04:05Z".into(), viewers: 3 }),
+        ads: Some(Ads { next_at, length: 60, snoozes: 1 }),
+        ..Default::default()
+    };
+
+    // Streamer tools from before these came along.
+    let tools = Tools { moderator: false, streamer: true };
+    let old = tools.scopes().into_iter().filter(|s| !SHOW_SCOPES.contains(s)).collect();
+    app.event(account(old));
+    app.keys("main-1");
+    app.write("/raid bob");
+    app.keys("enter");
+    assert!(shown(&app).is_empty());
+    app.keys("main-a backspace main-shift-s");
+    app.event(Event::MyStream(Ok(stream.clone())));
+    click(&mut app, "show-tools");
+    assert!(matches!(app.sent.borrow().last(), Some(Command::SignIn(t)) if *t == tools));
+
+    app.event(account(tools.scopes()));
+    app.event(Event::MyStream(Ok(stream.clone())));
+    shown(&app);
+    click(&mut app, "run-ad");
+    assert!(shown(&app).is_empty(), "first it asks for how long");
+    click(&mut app, "ad-60");
+    assert_eq!(shown(&app), [ShowAction::Ad(60)]);
+    click(&mut app, "snooze");
+    assert_eq!(shown(&app), [ShowAction::SnoozeAd]);
+    let ran = Shown { seconds: 60, again: 480, ..Default::default() };
+    app.event(Event::Shown { action: ShowAction::Ad(60), result: Ok(ran) });
+    app.draw();
+    assert!(app.cx.debug_bounds("run-ad").is_none(), "not while one runs");
+
+    app.event(Event::Live {
+        list: LiveList::Followed,
+        result: Ok(vec![live("me", "Chess"), live("ann", "Chess"), live("bob", "Chess")]),
+    });
+    click(&mut app, "raid");
+    app.write("bo");
+    assert!(shown(&app).is_empty());
+    click(&mut app, "raid-target-0");
+    assert_eq!(shown(&app), [ShowAction::Raid("bob".into())]);
+    let raid = |name: &str| Event::Shown {
+        action: ShowAction::Raid("bob".into()),
+        result: Ok(Shown { name: name.into(), ..Default::default() }),
+    };
+    app.event(raid("Bob"));
+    click(&mut app, "cancel-raid");
+    assert_eq!(shown(&app), [ShowAction::CancelRaid]);
+    app.event(Event::ModQueue(ModEvent::RaidSent { to: "Bob".into(), viewers: 1 }));
+    app.hub.read_with(app.cx, |h, _| {
+        assert_eq!(
+            (h.own.raid.is_none(), h.own.note.as_deref()),
+            (true, Some("Raided Bob with 1 viewer."))
+        );
+    });
+
+    app.event(did("1", "eve", What::Raided { viewers: 9 }));
+    click(&mut app, "shoutout-0");
+    assert_eq!(shown(&app), [ShowAction::Shoutout("eve".into())], "and no user card");
+
+    // The same from the chat, but only from one's own.
+    app.keys("main-shift-s main-1");
+    for (text, action) in [
+        ("/commercial 1m", Some(ShowAction::Ad(60))),
+        ("/commercial 9m", None),
+        ("/raid @Bob", Some(ShowAction::Raid("bob".into()))),
+        ("/unraid", Some(ShowAction::CancelRaid)),
+        ("/shoutout bob", Some(ShowAction::Shoutout("bob".into()))),
+    ] {
+        app.keys("main-a backspace");
+        app.write(text);
+        app.keys("enter");
+        assert_eq!(shown(&app), action.into_iter().collect::<Vec<_>>(), "{text}");
+    }
+    app.keys("main-2");
+    app.write("/raid bob");
+    app.keys("enter");
+    assert!(shown(&app).is_empty(), "someone else's chat");
 }

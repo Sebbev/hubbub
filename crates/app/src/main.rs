@@ -42,7 +42,7 @@ macro_rules! icons {
 }
 
 const ICONS: &[(&str, &[u8])] = icons!(
-    "clapperboard" "bookmark" "heart" "star" "gift" "gem" "users" "sparkles"
+    "clapperboard" "bookmark" "heart" "star" "gift" "gem" "users" "sparkles" "megaphone"
     "plus" "x" "settings" "search" "at-sign" "shield" "columns-2" "external-link" "ellipsis"
     "reply" "copy" "user" "bell-off" "undo-2" "circle-x" "circle-alert" "trash" "tv" "rotate-cw"
     "radio" "bell" "eye-off"

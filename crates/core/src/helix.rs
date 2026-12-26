@@ -91,6 +91,42 @@ pub struct MyStream {
     pub category: Category,
     pub on_air: Option<OnAir>,
     pub modes: Modes,
+    /// Only while live, for channels that can have ads.
+    pub ads: Option<Ads>,
+}
+
+/// Times are in seconds since 1970, and 0 when there is none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ads {
+    pub next_at: i64,
+    /// How many seconds the next break takes.
+    pub length: u32,
+    /// How many times the next one can still be put off.
+    pub snoozes: u32,
+}
+
+/// What a streamer does during a stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShowAction {
+    /// How many seconds.
+    Ad(u32),
+    /// Puts the next ad off by five minutes.
+    SnoozeAd,
+    /// These two take a login.
+    Raid(String),
+    Shoutout(String),
+    CancelRaid,
+}
+
+/// How a [`ShowAction`] went.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shown {
+    /// Whom it was about, as they write it.
+    pub name: String,
+    /// How long the ad break is.
+    pub seconds: u32,
+    /// How many seconds until another ad can run.
+    pub again: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -202,10 +238,13 @@ impl Helix {
             if status.is_success() {
                 return Ok(json);
             }
-            if status == StatusCode::TOO_MANY_REQUESTS {
+            let told = json["message"].as_str().filter(|m| !m.is_empty());
+            // Some calls have limits of their own, and say so.
+            let vague = told.is_none_or(|m| m.eq_ignore_ascii_case("too many requests"));
+            if status == StatusCode::TOO_MANY_REQUESTS && vague {
                 bail!("Twitch is asking us to slow down. Try again in a moment");
             }
-            match json["message"].as_str() {
+            match told {
                 Some(message) => bail!("{message}"),
                 None => bail!("Twitch answered {status}"),
             }
@@ -375,6 +414,13 @@ impl Helix {
             self.call(Method::GET, "chat/settings", &channel, None),
         )?;
         let (info, live) = (&info["data"][0], &live["data"][0]);
+        let on_air = live["started_at"].is_string();
+        let ads = if on_air && self.session.account.can_run_show() && self.earns().await? {
+            // Without the schedule, an ad can still be started.
+            Some(self.ads().await.unwrap_or_default())
+        } else {
+            None
+        };
         Ok(MyStream {
             title: string(info, "title"),
             category: Category { id: string(info, "game_id"), name: string(info, "game_name") },
@@ -383,7 +429,72 @@ impl Helix {
                 viewers: live["viewer_count"].as_u64().unwrap_or_default(),
             }),
             modes: Modes::parse(&rules["data"][0]),
+            ads,
         })
+    }
+
+    async fn ads(&self) -> Result<Ads> {
+        let me = [("broadcaster_id", self.session.account.id.as_str())];
+        let answer = self.call(Method::GET, "channels/ads", &me, None).await?;
+        let ads = &answer["data"][0];
+        Ok(Ads {
+            next_at: ads["next_ad_at"].as_i64().unwrap_or_default(),
+            length: small(&ads["duration"]),
+            snoozes: small(&ads["snooze_count"]),
+        })
+    }
+
+    pub async fn show(&self, action: &ShowAction) -> Result<Shown> {
+        let me = self.session.account.id.as_str();
+        let mut shown = Shown::default();
+        match action {
+            ShowAction::Ad(seconds) => {
+                let body = json!({"broadcaster_id": me, "length": seconds});
+                let answer =
+                    self.call(Method::POST, "channels/commercial", &[], Some(body)).await?;
+                let ad = &answer["data"][0];
+                shown.seconds = small(&ad["length"]);
+                shown.again = small(&ad["retry_after"]);
+                if shown.seconds == 0 {
+                    let why = ad["message"].as_str().filter(|m| !m.is_empty());
+                    bail!("{}", why.unwrap_or("Twitch had no ad to show"));
+                }
+            }
+            ShowAction::SnoozeAd => {
+                let query = [("broadcaster_id", me)];
+                self.call(Method::POST, "channels/ads/schedule/snooze", &query, None).await?;
+            }
+            ShowAction::Raid(login) => {
+                let (id, name) = self.find_user(login).await?;
+                let query = [("from_broadcaster_id", me), ("to_broadcaster_id", id.as_str())];
+                self.call(Method::POST, "raids", &query, None).await?;
+                shown.name = name;
+            }
+            ShowAction::CancelRaid => {
+                self.call(Method::DELETE, "raids", &[("broadcaster_id", me)], None).await?;
+            }
+            ShowAction::Shoutout(login) => {
+                let (id, name) = self.find_user(login).await?;
+                let query = [
+                    ("from_broadcaster_id", me),
+                    ("to_broadcaster_id", id.as_str()),
+                    ("moderator_id", me),
+                ];
+                self.call(Method::POST, "chat/shoutouts", &query, None).await?;
+                shown.name = name;
+            }
+        }
+        Ok(shown)
+    }
+
+    /// Someone's ID, and their name as they write it.
+    async fn find_user(&self, login: &str) -> Result<(String, String)> {
+        let found = self.call(Method::GET, "users", &[("login", login)], None).await?;
+        let user = &found["data"][0];
+        match user["id"].as_str() {
+            Some(id) => Ok((id.to_owned(), string(user, "display_name"))),
+            None => bail!("There is nobody called {login}"),
+        }
     }
 
     /// Changes what is given, and leaves the rest.
@@ -437,12 +548,11 @@ impl Helix {
 
     /// Returns the receiver's name as they write it.
     pub async fn whisper(&self, login: &str, text: &str) -> Result<String> {
-        let found = self.call(Method::GET, "users", &[("login", login)], None).await?;
-        let user = &found["data"][0];
-        let Some(id) = user["id"].as_str() else { bail!("There is nobody called {login}") };
-        let query = [("from_user_id", self.session.account.id.as_str()), ("to_user_id", id)];
+        let (id, name) = self.find_user(login).await?;
+        let query =
+            [("from_user_id", self.session.account.id.as_str()), ("to_user_id", id.as_str())];
         self.call(Method::POST, "whispers", &query, Some(json!({"message": text}))).await?;
-        Ok(string(user, "display_name"))
+        Ok(name)
     }
 
     /// The badges every channel has, or those one channel made itself.
@@ -482,6 +592,10 @@ impl Helix {
         self.call(Method::POST, "eventsub/subscriptions", &[], Some(body)).await?;
         Ok(())
     }
+}
+
+fn small(value: &Value) -> u32 {
+    value.as_u64().and_then(|n| n.try_into().ok()).unwrap_or_default()
 }
 
 fn stream(value: &Value) -> Stream {

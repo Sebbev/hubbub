@@ -45,6 +45,15 @@ pub const STREAM_SCOPES: &[&str] = &[
     CHAT_MODES,
 ];
 
+/// Ads, raids and shoutouts, which came later. Part of the same tools.
+pub const SHOW_SCOPES: &[&str] = &[
+    "channel:edit:commercial",
+    "channel:read:ads",
+    "channel:manage:ads",
+    "channel:manage:raids",
+    "moderator:manage:shoutouts",
+];
+
 /// What a sign-in asks for besides reading and writing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tools {
@@ -55,7 +64,11 @@ pub struct Tools {
 impl Tools {
     pub fn scopes(self) -> Vec<&'static str> {
         let mut scopes = CHAT_SCOPES.to_vec();
-        for (on, more) in [(self.moderator, MOD_SCOPES), (self.streamer, STREAM_SCOPES)] {
+        for (on, more) in [
+            (self.moderator, MOD_SCOPES),
+            (self.streamer, STREAM_SCOPES),
+            (self.streamer, SHOW_SCOPES),
+        ] {
             for scope in more.iter().filter(|_| on) {
                 if !scopes.contains(scope) {
                     scopes.push(scope);
@@ -89,6 +102,11 @@ impl Account {
         STREAM_SCOPES.iter().all(|s| self.can(s))
     }
 
+    /// Whether ads, raids and shoutouts work too.
+    pub fn can_run_show(&self) -> bool {
+        SHOW_SCOPES.iter().all(|s| self.can(s))
+    }
+
     /// What signing in again must not take away.
     pub fn tools(&self) -> Tools {
         Tools { moderator: self.can_moderate(), streamer: self.can_stream() }
@@ -100,7 +118,9 @@ impl Account {
 
     /// False when signing in again would allow something new.
     pub fn up_to_date(&self) -> bool {
-        CHAT_SCOPES.iter().all(|s| self.can(s)) && (!self.can_moderate() || self.can(CHAT_MODES))
+        CHAT_SCOPES.iter().all(|s| self.can(s))
+            && (!self.can_moderate() || self.can(CHAT_MODES))
+            && (!self.can_stream() || self.can_run_show())
     }
 
     /// False for those who signed in before Hubbub asked for this.

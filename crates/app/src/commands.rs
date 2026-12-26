@@ -7,22 +7,39 @@ pub struct BuiltIn {
     /// What to write after it, and what it does.
     pub usage: &'static str,
     pub hint: &'static str,
-    /// Only works where the user moderates.
-    pub moderator: bool,
+    pub who: Who,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    Anyone,
+    /// Only where the user moderates.
+    Moderator,
+    /// Only in the user's own chat.
+    Streamer,
 }
 
 const fn all(name: &'static str, usage: &'static str, hint: &'static str) -> BuiltIn {
-    BuiltIn { name, usage, hint, moderator: false }
+    BuiltIn { name, usage, hint, who: Who::Anyone }
+}
+
+/// Only works in the user's own chat, with streamer tools.
+const fn own(name: &'static str, usage: &'static str, hint: &'static str) -> BuiltIn {
+    BuiltIn { name, usage, hint, who: Who::Streamer }
 }
 
 const fn mods(name: &'static str, usage: &'static str, hint: &'static str) -> BuiltIn {
-    BuiltIn { name, usage, hint, moderator: true }
+    BuiltIn { name, usage, hint, who: Who::Moderator }
 }
 
 pub const BUILT_IN: &[BuiltIn] = &[
     all("clip", "", "Clip the last half minute"),
+    own("commercial", "30s", "Run an ad"),
     all("hide", "name", "Hide someone's messages"),
     all("me", "text", "Write about yourself"),
+    own("raid", "name", "Raid someone"),
+    own("shoutout", "name", "Give a shoutout"),
+    own("unraid", "", "Cancel the raid"),
     all("r", "text", "Answer the last whisper"),
     all("unhide", "name", "Show their messages again"),
     all("uptime", "", "How long the stream has been live"),

@@ -395,7 +395,7 @@ pub fn activity(path: &Path, owner: &str) -> Result<Vec<Activity>> {
     let db = connect(path)?;
     let mut statement = db.prepare(
         "SELECT activity_id, user_id, login, name, at_ms, what
-         FROM activity WHERE owner = ?1 ORDER BY at_ms DESC LIMIT ?2",
+         FROM activity WHERE owner = ?1 ORDER BY at_ms DESC, rowid DESC LIMIT ?2",
     )?;
     let rows = statement.query_map(params![owner, activity::KEEP as i64], |row| {
         let user = User { id: row.get(1)?, login: row.get(2)?, name: row.get(3)? };
@@ -403,8 +403,10 @@ pub fn activity(path: &Path, owner: &str) -> Result<Vec<Activity>> {
         Ok(what.map(|what| (row.get(0), user, row.get(4), what)))
     })?;
     let mut list = Vec::new();
+    // Oldest first, so that those from the same moment keep their order.
     // Those a newer version wrote may not be known here.
-    for (id, user, at_ms, what) in rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().flatten()
+    for (id, user, at_ms, what) in
+        rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().rev().flatten()
     {
         activity::add(&mut list, Activity { id: id?, user, at_ms: at_ms?, what });
     }

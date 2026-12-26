@@ -1,7 +1,7 @@
 //! Suggestions while typing: `:name` for emotes, `@name` for people, Tab for both,
 //! and `/name` for commands.
 
-use crate::commands::BUILT_IN;
+use crate::commands::{BUILT_IN, Who};
 use chat_core::{Emote, message::User};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -34,12 +34,12 @@ const LIMIT: usize = 8;
 pub fn suggest_commands(
     text: &str,
     cursor: usize,
-    moderator: bool,
+    allowed: impl Fn(Who) -> bool,
     own: &BTreeMap<String, String>,
 ) -> Option<(Range<usize>, Vec<Suggestion>)> {
     let written = text.get(..cursor)?.strip_prefix('/')?.to_lowercase();
     let own = own.iter().map(|(name, text)| (name.as_str(), text.clone()));
-    let built_in = BUILT_IN.iter().filter(|b| moderator || !b.moderator);
+    let built_in = BUILT_IN.iter().filter(|b| allowed(b.who));
     let built_in = built_in.map(|b| {
         let usage = if b.usage.is_empty() { String::new() } else { format!("{}: ", b.usage) };
         (b.name, format!("{usage}{}", b.hint))
@@ -127,7 +127,8 @@ mod tests {
     fn suggests_commands() {
         let own = BTreeMap::from([("clap".to_string(), "Bravo!".to_string())]);
         let run = |text: &str, moderator| {
-            let found = suggest_commands(text, text.len(), moderator, &own)?.1;
+            let found =
+                suggest_commands(text, text.len(), |who| moderator || who == Who::Anyone, &own)?.1;
             Some(found.iter().map(|s| s.insert().trim().to_owned()).collect::<Vec<_>>())
         };
         assert_eq!(run("/CL", false).unwrap(), ["/clap", "/clip"]);

@@ -835,6 +835,7 @@ impl Hub {
             | Event::Categories { .. }
             | Event::Marked(_)
             | Event::PastActivity(_)) => self.own_event(event),
+            Event::Shown { action, result } => self.shown(action, result, cx),
             Event::Done { channel, action, label } => self.done(channel, action, label, cx),
             Event::Failed { channel, action, text } => {
                 // Put a queue item back if deciding on it failed.
@@ -925,6 +926,8 @@ impl Hub {
             }
             ModEvent::Problem(text) => self.queue_problem = Some(text),
             ModEvent::Activity(activity) => self.new_activity(activity),
+            ModEvent::RaidSent { to, viewers } => self.raid_sent(&to, viewers),
+            ModEvent::AdBreak { seconds } => self.ad_break(seconds),
             ModEvent::Feed(state) => self.feed_works(state),
             // Comes as an event of its own.
             ModEvent::Whisper { .. } => {}

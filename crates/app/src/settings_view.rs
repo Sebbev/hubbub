@@ -1,7 +1,7 @@
 //! The settings screen. Everything takes effect at once.
 
 use crate::{
-    commands::{BUILT_IN, valid_name},
+    commands::{BUILT_IN, Who, valid_name},
     hub::{Hub, SignIn, human, parse_duration},
     keys::{SHORTCUTS, current, pretty},
     ui::{self, Look},
@@ -256,7 +256,7 @@ impl SettingsView {
                     }))
                     .when(old, |d| {
                         d.child(div().text_size(px(12.5)).text_color(p.warning).child(
-                            "Clips, whispers and chat modes need permissions you haven't given yet.",
+                            "Something newer in Hubbub needs permissions you haven't given yet.",
                         ))
                     })
                     .child(
@@ -565,7 +565,14 @@ impl SettingsView {
         let own: Vec<_> = own.collect();
         let built_in = BUILT_IN.iter().map(|b| {
             let name = format!("{} {}", b.name, b.usage);
-            line(name, format!("{}{}", b.hint, if b.moderator { " (moderators)" } else { "" }))
+            line(name, {
+                let who = match b.who {
+                    Who::Anyone => "",
+                    Who::Moderator => " (moderators)",
+                    Who::Streamer => " (your own chat)",
+                };
+                format!("{}{who}", b.hint)
+            })
         });
         let title = |text: &'static str| {
             div().pt(px(12.)).pb(px(6.)).font_weight(FontWeight::BOLD).child(text)

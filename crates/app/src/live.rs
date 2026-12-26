@@ -285,7 +285,7 @@ fn open(login: String, cx: &mut App) {
 }
 
 /// 1234 → "1.2K"
-fn short(count: u64) -> String {
+pub fn short(count: u64) -> String {
     let scaled = |by: u64, unit: &str| {
         let tenths = count * 10 / by;
         match tenths % 10 {

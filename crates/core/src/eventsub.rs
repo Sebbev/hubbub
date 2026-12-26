@@ -49,6 +49,15 @@ pub enum ModEvent {
     },
     Problem(String),
     Activity(Activity),
+    /// The user's raid went out.
+    RaidSent {
+        to: String,
+        viewers: u64,
+    },
+    /// Viewers of the user's channel see ads for this many seconds.
+    AdBreak {
+        seconds: u32,
+    },
     /// Whether new activity comes in; if not, why.
     Feed(std::result::Result<(), String>),
 }
@@ -69,8 +78,9 @@ const FEED: [(&str, &str, bool); 7] = [
     ("channel.cheer", "1", true),
     ("channel.channel_points_custom_reward_redemption.add", "1", true),
 ];
-/// Twitch allows 300 subscriptions per connection. One is for whispers.
-const MAX_CHANNELS: usize = (299 - FEED.len()) / SUBSCRIPTIONS.len();
+/// Twitch allows 300 subscriptions per connection. One each is for whispers,
+/// raids that go out and ad breaks.
+const MAX_CHANNELS: usize = (297 - FEED.len()) / SUBSCRIPTIONS.len();
 
 pub async fn run(url: String, helix: Helix, events: mpsc::UnboundedSender<ModEvent>) {
     let mut backoff = Duration::from_secs(2);
@@ -203,6 +213,15 @@ async fn follow_own(helix: &Helix, session_id: &str) -> std::result::Result<(), 
             failed.push(format!("{kind} ({error:#})"));
         }
     }
+    let mut more = vec![("channel.raid", json!({"from_broadcaster_user_id": me}))];
+    if earns && helix.session.account.can_run_show() {
+        more.push(("channel.ad_break.begin", json!({"broadcaster_user_id": me})));
+    }
+    for (kind, about) in more {
+        if let Err(error) = helix.subscribe(session_id, kind, "1", about).await {
+            failed.push(format!("{kind} ({error:#})"));
+        }
+    }
     if failed.is_empty() { Ok(()) } else { Err(format!("Not reported: {}", failed.join(", "))) }
 }
 
@@ -212,6 +231,21 @@ fn parse(json: &Value) -> Option<ModEvent> {
     let get = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
     let channel = Channel { id: get("broadcaster_user_id"), login: get("broadcaster_user_login") };
     Some(match payload["subscription"]["type"].as_str()? {
+        // The same kind of event as a raid that comes in.
+        "channel.raid"
+            if payload["subscription"]["condition"]["from_broadcaster_user_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()) =>
+        {
+            ModEvent::RaidSent {
+                to: get("to_broadcaster_user_name"),
+                viewers: event["viewers"].as_u64().unwrap_or_default(),
+            }
+        }
+        "channel.ad_break.begin" => {
+            let seconds = event["duration_seconds"].as_u64().unwrap_or_default();
+            ModEvent::AdBreak { seconds: seconds.try_into().unwrap_or_default() }
+        }
         "automod.message.hold" => ModEvent::Held(Held {
             message_id: get("message_id"),
             channel,

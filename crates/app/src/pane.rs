@@ -2,7 +2,7 @@
 
 use crate::{
     card::{self, UserCard},
-    commands::{BUILT_IN, expand},
+    commands::{BUILT_IN, Who, expand},
     complete::{Suggestion, suggest, suggest_commands},
     hub::{Channel, Hub, HubEvent, SignIn, human, parse_duration},
     keys::Complete,
@@ -12,7 +12,8 @@ use crate::{
 use chat_core::{
     Command,
     auth::{CHAT_MODES, CLIPS, WHISPERS},
-    helix::{ChatMode, ModAction},
+    engine::parse_channel,
+    helix::{ChatMode, ModAction, ShowAction},
     logs,
     message::{Kind, User},
     settings::Animation,
@@ -483,8 +484,12 @@ impl ChatPane {
         let (text, cursor) = (input.value(), input.cursor());
         let (hub, channel) = (self.hub.read(cx), self.channel.read(cx));
         let emotes = channel.emotes.iter().chain(&hub.user_emotes);
-        let moderator = hub.can_moderate(&self.login);
-        let found = suggest_commands(&text, cursor, moderator, &hub.settings.commands)
+        let allowed = |who| match who {
+            Who::Anyone => true,
+            Who::Moderator => hub.can_moderate(&self.login),
+            Who::Streamer => hub.runs_show(&self.login),
+        };
+        let found = suggest_commands(&text, cursor, allowed, &hub.settings.commands)
             .or_else(|| suggest(&text, cursor, asked, emotes, channel.people.values()));
         let (replacing, suggestions) = found.unwrap_or_default();
         self.replacing = replacing;
@@ -561,8 +566,19 @@ impl ChatPane {
         else {
             return Err(format!("Unknown command {command}. Write / to see them all"));
         };
-        if known.moderator && !self.can_moderate(cx) {
-            return Err("You don't moderate this channel".into());
+        match known.who {
+            Who::Moderator if !self.can_moderate(cx) => {
+                return Err("You don't moderate this channel".into());
+            }
+            Who::Streamer if !self.hub.read(cx).runs_show(&self.login) => {
+                let mine = self.hub.read(cx).account().is_some_and(|a| a.login == self.login);
+                return Err(if mine {
+                    "Turn on streamer tools in Settings, Account first".into()
+                } else {
+                    format!("{command} only works in your own chat")
+                });
+            }
+            _ => {}
         }
         let first = words.clone().next();
         match command {
@@ -575,6 +591,20 @@ impl ChatPane {
                 self.hub.read(cx).command(Command::Uptime(self.login.clone()));
                 return Ok(());
             }
+            "/commercial" => {
+                let seconds = first.map_or(Some(30), parse_duration);
+                let seconds = seconds.filter(|s| (30..=180).contains(s));
+                let seconds = seconds.ok_or("An ad break can be 30s to 3m")?;
+                return self.show(ShowAction::Ad(seconds), cx);
+            }
+            "/raid" | "/shoutout" => {
+                let to = first.and_then(parse_channel);
+                let to = to.ok_or_else(|| format!("Write {command} {}", known.usage))?;
+                let raid = command == "/raid";
+                let action = if raid { ShowAction::Raid(to) } else { ShowAction::Shoutout(to) };
+                return self.show(action, cx);
+            }
+            "/unraid" => return self.show(ShowAction::CancelRaid, cx),
             "/w" | "/r" => {
                 self.may(WHISPERS, cx)?;
                 let to = if command == "/w" {
@@ -664,6 +694,11 @@ impl ChatPane {
     }
 
     /// Those who signed in with an older Hubbub haven't allowed everything.
+    fn show(&self, action: ShowAction, cx: &App) -> Result<(), String> {
+        self.hub.read(cx).command(Command::Show(action));
+        Ok(())
+    }
+
     fn may(&self, scope: &str, cx: &App) -> Result<(), String> {
         match self.hub.read(cx).account() {
             Some(account) if account.can(scope) => Ok(()),
