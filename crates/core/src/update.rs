@@ -224,6 +224,11 @@ mod tests {
         assert!(verify(b"installer", &signature, "", "0.2.0").is_err(), "no key, no update");
     }
 
+    #[test]
+    fn has_a_release_key() {
+        assert!(release_key().is_some(), "without one, nobody gets updates");
+    }
+
     /// The kind that Minisign makes unless told otherwise. Slow to sign with.
     #[test]
     fn takes_minisigns_usual_signatures() {
