@@ -243,6 +243,7 @@ fn menus(cx: &mut App) {
             MenuItem::action("Mentions", keys::ShowMentions),
             MenuItem::action("Chat Logs", keys::ShowSearch),
             MenuItem::action("Mod Queue", keys::ShowQueue),
+            MenuItem::action("Your Notes", keys::ShowNotes),
         ]),
         Menu::new("Moderate").items([
             MenuItem::action("Pick a Message", keys::SelectMessage),

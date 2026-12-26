@@ -6,7 +6,7 @@ use crate::{
     live::LivePanel,
     my_stream::StreamPanel,
     pane::{ChatPane, PaneEvent},
-    panels::{MentionsPanel, QueuePanel, SearchPanel, ShowUser},
+    panels::{MentionsPanel, NotesPanel, QueuePanel, SearchPanel, ShowUser},
     settings_view::{SettingsEvent, SettingsView},
     stage::{Stage, StageEvent},
     ui::{self, Look},
@@ -15,6 +15,7 @@ use crate::{
 use chat_core::{
     auth::Tools,
     engine::parse_channel,
+    message::User,
     settings::{Tab, Workspace as Layout},
 };
 use gpui::{
@@ -54,6 +55,7 @@ pub enum Place {
 enum Side {
     Live(Entity<LivePanel>),
     Mentions(Entity<MentionsPanel>),
+    Notes(Entity<NotesPanel>),
     Queue(Entity<QueuePanel>),
     Search(Entity<SearchPanel>),
     Stream(Entity<StreamPanel>),
@@ -627,6 +629,21 @@ impl Workspace {
         self.toggle_side(Some(Side::Search(panel)), window, cx);
     }
 
+    pub fn show_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.side, Some(Side::Notes(_))) {
+            return self.toggle_side(None, window, cx);
+        }
+        let panel = cx.new(|cx| NotesPanel::new(window, cx));
+        cx.subscribe_in(&panel, window, |this, _, user: &User, _, cx| {
+            if let Some(pane) = this.focused_pane().cloned() {
+                pane.update(cx, |pane, cx| pane.open_card(user.clone(), cx));
+            }
+        })
+        .detach();
+        panel.read(cx).find.clone().update(cx, |input, cx| input.focus(window, cx));
+        self.toggle_side(Some(Side::Notes(panel)), window, cx);
+    }
+
     /// Opens part of the UI for a screenshot. Only used together with the mock.
     pub fn demo(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
         match what {
@@ -635,6 +652,7 @@ impl Workspace {
             "live" => self.show_live(window, cx),
             "mentions" => self.show_mentions(window, cx),
             "search" => self.show_search(window, cx),
+            "notes" => self.show_notes(window, cx),
             "join" => self.ask_to_join(Place::Right, window, cx),
             "close" => self.ask_to_close(window, cx),
             "watch" => {
@@ -805,6 +823,14 @@ impl Workspace {
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.show_mentions(window, cx))),
             )
+            // Only for those who write notes, and not on stream.
+            .when(!hub.streaming() && !hub.noted().is_empty(), |d| {
+                d.child(
+                    ui::icon_button("notes", "sticky-note", keys("notes"), &p)
+                        .debug_selector(|| "notes".into())
+                        .on_click(cx.listener(|this, _, window, cx| this.show_notes(window, cx))),
+                )
+            })
             .when(moderates, |d| {
                 d.child(
                     ui::icon_button("queue", "shield", keys("mod_queue"), &p)
@@ -993,6 +1019,7 @@ impl Workspace {
         let (title, panel) = match self.side.as_ref()? {
             Side::Live(panel) => ("Live", panel.clone().into_any_element()),
             Side::Mentions(panel) => ("Mentions", panel.clone().into_any_element()),
+            Side::Notes(panel) => ("Your notes", panel.clone().into_any_element()),
             Side::Queue(panel) => ("Mod queue", panel.clone().into_any_element()),
             Side::Stream(panel) => ("Your stream", panel.clone().into_any_element()),
             Side::Search(panel) => ("Chat logs", panel.clone().into_any_element()),
@@ -1195,6 +1222,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowStream, window, cx| this.show_stream(window, cx)))
             .on_action(cx.listener(|this, _: &ShowLive, window, cx| this.show_live(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowNotes, window, cx| this.show_notes(window, cx)))
             .on_action(cx.listener(|this, _: &ShowSearch, window, cx| this.show_search(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ShowMentions, window, cx| this.show_mentions(window, cx)),

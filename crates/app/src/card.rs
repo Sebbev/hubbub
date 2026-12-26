@@ -2,8 +2,9 @@
 
 use crate::{
     hub::{Channel, Hub, HubEvent, human},
-    pane::{ChatPane, emote_preview},
-    row::local,
+    pane::ChatPane,
+    row::{Hit, Row, RowElement, RowEvents, local},
+    select::{DRAG, Drawn, Place, Selection, place_at},
     theme::readable,
     ui::{self, Look},
 };
@@ -13,20 +14,21 @@ use chat_core::{
     badges::Badge,
     helix::{ModAction, Person},
     logs::{self, LogEntry, Query, UserStats},
-    message::{Token, User, tokenize},
+    message::{Message, Token, User, tokenize},
     notes::MAX_NOTE,
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, RenderImage, StatefulInteractiveElement, Styled,
-    Subscription, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Bounds, Context, DispatchPhase, Entity, EventEmitter, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, RenderImage, ScrollHandle, StatefulInteractiveElement,
+    Styled, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{
     Sizable,
     input::{Escape, Input, InputEvent, InputState},
     tooltip::Tooltip,
 };
-use std::{sync::Arc, time::Duration};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 /// How many messages are listed.
 const LISTED: usize = 100;
@@ -39,12 +41,51 @@ const NEW_ACCOUNT_DAYS: i64 = 7;
 
 pub struct Close;
 
-#[derive(Clone, Debug, PartialEq)]
-struct Written {
-    at_ms: i64,
-    text: String,
-    tokens: Vec<Token>,
-    deleted: bool,
+/// The mouse button is down on a message.
+struct Press {
+    hit: Option<Hit>,
+    start: Point<Pixels>,
+    now: Point<Pixels>,
+    place: Place,
+    /// Selecting text, so letting go is no click.
+    selects: bool,
+}
+
+struct Events {
+    card: WeakEntity<UserCard>,
+    drawn: Rc<RefCell<Vec<Drawn>>>,
+}
+
+impl RowEvents for Events {
+    fn pressed(&self, _: &Rc<Row>, hit: Option<Hit>, event: &MouseDownEvent, cx: &mut App) {
+        self.card.update(cx, |card, cx| card.pressed(hit, event, cx)).ok();
+    }
+
+    fn drawn(&self, row: &Rc<Row>, number: u64, bounds: Bounds<Pixels>) {
+        self.drawn.borrow_mut().push(Drawn { number, row: row.clone(), bounds });
+    }
+
+    fn menu(&self, _: &Rc<Row>, _: Point<Pixels>, _: &mut Window, _: &mut App) {}
+    fn hovered(&self, _: &Rc<Row>, _: Option<Hit>, _: Point<Pixels>, _: &mut App) {}
+    fn animate(&self, _: &mut App) {}
+}
+
+/// Numbers that go up from the newest to the oldest, as they are listed, and
+/// that stay the same when more is written or found in the logs.
+fn number(rows: Vec<Rc<Row>>) -> Vec<(u64, Rc<Row>)> {
+    let (mut before, mut same) = (None, 0);
+    let mut numbered: Vec<_> = rows
+        .into_iter()
+        .rev()
+        .map(|row| {
+            let at = row.message.borrow().at_ms.max(0) as u64;
+            same = if before == Some(at) { same + 1 } else { 0 };
+            before = Some(at);
+            ((u64::MAX / 2).saturating_sub(at.saturating_mul(LISTED as u64) + same), row)
+        })
+        .collect();
+    numbered.reverse();
+    numbered
 }
 
 pub struct UserCard {
@@ -58,7 +99,13 @@ pub struct UserCard {
     /// From the logs.
     loaded: Option<(UserStats, Vec<LogEntry>)>,
     /// From the chat and the logs, newest first.
-    written: Vec<Written>,
+    written: Vec<(u64, Rc<Row>)>,
+    press: Option<Press>,
+    selection: Option<Selection>,
+    drawn: Rc<RefCell<Vec<Drawn>>>,
+    scroll: ScrollHandle,
+    /// Scrolls while the mouse is held above or below the messages.
+    _edge: Option<Task<()>>,
     /// How many of their messages are in the chat, and how many of those were removed.
     in_chat: (usize, usize),
     reloading: bool,
@@ -128,6 +175,11 @@ impl UserCard {
             picture: None,
             loaded: None,
             written: Vec::new(),
+            press: None,
+            selection: None,
+            drawn: Rc::default(),
+            scroll: ScrollHandle::new(),
+            _edge: None,
             in_chat: (0, 0),
             reloading: false,
             confirm_ban: false,
@@ -141,7 +193,12 @@ impl UserCard {
 
     #[cfg(test)]
     pub fn texts(&self) -> Vec<String> {
-        self.written.iter().map(|w| w.text.clone()).collect()
+        self.written.iter().map(|(_, row)| row.message.borrow().text.clone()).collect()
+    }
+
+    #[cfg(test)]
+    pub fn drawn(&self, ix: usize) -> Bounds<Pixels> {
+        self.drawn.borrow()[ix].bounds
     }
 
     #[cfg(test)]
@@ -213,25 +270,33 @@ impl UserCard {
     fn list(&mut self, cx: &mut Context<Self>) {
         let channel = self.channel.read(cx);
         let mine = &Hub::global(cx).read(cx).user_emotes;
-        let mut written = Vec::new();
+        let mut written: Vec<Rc<Row>> = Vec::new();
+        let user = &self.user;
+        let row = |at_ms: i64, text: &str, tokens: Vec<Token>, deleted: bool| {
+            let (user, text) = (user.clone(), text.to_owned());
+            let message = Message { user, at_ms, text, tokens, ..Default::default() };
+            let row = Row::new(message, false);
+            row.deleted.set(deleted);
+            row
+        };
         let mut newest = None;
-        for row in channel.log.iter().rev() {
-            let message = row.message.borrow();
+        for theirs in channel.log.iter().rev() {
+            let message = theirs.message.borrow();
             if message.user.login != self.user.login {
                 continue;
             }
             newest.get_or_insert_with(|| (message.color, message.badges.clone()));
             if !message.text.is_empty() && written.len() < LISTED {
-                written.push(Written {
-                    at_ms: message.at_ms,
-                    text: message.text.clone(),
-                    tokens: message.tokens.clone(),
-                    deleted: row.deleted.get(),
-                });
+                let tokens = message.tokens.clone();
+                written.push(row(message.at_ms, &message.text, tokens, theirs.deleted.get()));
             }
         }
         for entry in self.loaded.iter().flat_map(|(_, entries)| entries) {
-            if written.iter().any(|w| w.at_ms == entry.at_ms && w.text == entry.text) {
+            let same = |row: &Rc<Row>| {
+                let message = row.message.borrow();
+                message.at_ms == entry.at_ms && message.text == entry.text
+            };
+            if written.iter().any(same) {
                 continue;
             }
             let find = |word: &str| {
@@ -240,20 +305,167 @@ impl UserCard {
                 };
                 channel.emotes.get(word).or_else(mine)
             };
-            written.push(Written {
-                at_ms: entry.at_ms,
-                text: entry.text.clone(),
-                tokens: tokenize(&entry.text, &[], find),
-                deleted: entry.deleted,
-            });
+            let tokens = tokenize(&entry.text, &[], find);
+            written.push(row(entry.at_ms, &entry.text, tokens, entry.deleted));
         }
-        written.sort_by_key(|w| std::cmp::Reverse(w.at_ms));
+        written.sort_by_key(|row| std::cmp::Reverse(row.message.borrow().at_ms));
         written.truncate(LISTED);
-        self.written = written;
+        self.written = number(written);
         if let Some((color, badges)) = newest {
             (self.color, self.badges) = (Some(color), badges);
         }
         cx.notify();
+    }
+
+    /// Selects something for a screenshot. See `Workspace::demo`.
+    pub fn demo(&mut self) {
+        if let [first, .., last] = &self.written[..] {
+            let mut selection = Selection::new((first.0, 0), 1, "");
+            selection.extend((last.0, 18));
+            self.selection = Some(selection);
+        }
+    }
+
+    // Selecting
+
+    fn pressed(&mut self, hit: Option<Hit>, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let at = event.position;
+        let Some(place) = place_at(&self.drawn.borrow(), at) else { return };
+        let extends = event.modifiers.shift && self.selection.is_some();
+        if extends {
+            self.selection.iter_mut().for_each(|s| s.extend(place));
+        } else if event.click_count > 1 {
+            self.select(place, event.click_count);
+        } else {
+            self.selection = None;
+        }
+        let selects = extends || event.click_count > 1;
+        self.press = Some(Press { hit, start: at, now: at, place, selects });
+        cx.notify();
+    }
+
+    fn select(&mut self, place: Place, clicks: usize) {
+        let row = self.written.iter().find(|(number, _)| *number == place.0);
+        let Some((_, row)) = row else { return };
+        self.selection = Some(Selection::new(place, clicks, &row.plain(false).text));
+    }
+
+    fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(press) = &mut self.press else { return };
+        if event.pressed_button != Some(MouseButton::Left) {
+            // It was let go outside the window.
+            press.selects = true;
+            return self.released(window, cx);
+        }
+        press.now = event.position;
+        let (far, place) = (press.now - press.start, press.place);
+        if !press.selects && (far.x.abs() > DRAG || far.y.abs() > DRAG) {
+            press.selects = true;
+            self.select(place, 1);
+        }
+        if self.press.as_ref().is_some_and(|press| press.selects) {
+            self.stretch(cx);
+            self.scroll_at_edges(cx);
+        }
+    }
+
+    /// Selects up to where the mouse is.
+    fn stretch(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.press.as_ref().map(|press| press.now) else { return };
+        let place = place_at(&self.drawn.borrow(), at);
+        if let Some((selection, place)) = self.selection.as_mut().zip(place) {
+            selection.extend(place);
+            cx.notify();
+        }
+    }
+
+    fn scroll_at_edges(&mut self, cx: &mut Context<Self>) {
+        if self._edge.is_some() {
+            return;
+        }
+        self._edge = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(30)).await;
+                let more = this.update(cx, |this, cx| {
+                    let Some(at) = this.press.as_ref().map(|press| press.now) else { return false };
+                    let view = this.scroll.bounds();
+                    let past = (at.y - view.top()).min(px(0.)) + (at.y - view.bottom()).max(px(0.));
+                    if past == px(0.) {
+                        return false;
+                    }
+                    let mut offset = this.scroll.offset();
+                    offset.y -= (past / 2.).clamp(px(-40.), px(40.));
+                    offset.y = offset.y.clamp(-this.scroll.max_offset().y, px(0.));
+                    this.scroll.set_offset(offset);
+                    this.stretch(cx);
+                    true
+                });
+                if !more.unwrap_or(false) {
+                    break;
+                }
+            }
+            this.update(cx, |this, _| this._edge = None).ok();
+        }));
+    }
+
+    fn released(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(press) = self.press.take() else { return };
+        self.selection.take_if(|selection| selection.is_empty());
+        if self.selection.is_some() {
+            self.pane.update(cx, |pane, cx| pane.selected_in_card(window, cx)).ok();
+        } else if !press.selects {
+            match press.hit {
+                Some(Hit::Link(url)) => cx.open_url(&url),
+                Some(Hit::Mention(name)) => {
+                    self.pane.update(cx, |pane, cx| pane.open_mentioned(name, cx)).ok();
+                }
+                _ => {}
+            }
+        }
+        cx.notify();
+    }
+
+    /// Whether there was anything selected.
+    pub fn let_go(&mut self, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        self.selection.take().is_some()
+    }
+
+    pub fn selected_text(&self, cx: &App) -> Option<String> {
+        // Then they aren't shown.
+        if Hub::global(cx).read(cx).streaming() {
+            return None;
+        }
+        let rows = self.written.iter().map(|(number, row)| (*number, row));
+        let text = self.selection.as_ref()?.text(rows, false);
+        // The name isn't there to select, and only says something among several.
+        let name = self.written.first().map(|(_, row)| {
+            let plain = row.plain(false);
+            plain.text[plain.name].to_owned()
+        });
+        let text = match name.and_then(|name| text.strip_prefix(&name).map(str::to_owned)) {
+            Some(rest) if !text.contains('\n') => rest.trim().to_owned(),
+            _ => text,
+        };
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Hears about the mouse everywhere, since a drag may leave the popup.
+    fn mouse(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (moved, released) = (cx.weak_entity(), cx.weak_entity());
+        let listen = move |_, _, window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    moved.update(cx, |card, cx| card.moved(event, window, cx)).ok();
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                    released.update(cx, |card, cx| card.released(window, cx)).ok();
+                }
+            });
+        };
+        gpui::canvas(|_, _, _| (), listen).absolute().size(px(0.))
     }
 
     fn act(&mut self, action: ModAction, label: String, cx: &mut Context<Self>) {
@@ -516,40 +728,27 @@ impl UserCard {
             .when(can_whisper, |d| d.child(write("card-whisper", "Whisper", true)))
     }
 
-    fn message(&self, written: &Written, today: &str, cx: &Context<Self>) -> AnyElement {
-        let p = ui::palette(cx);
+    fn messages(&self, cx: &Context<Self>) -> Vec<RowElement> {
         let images = Hub::global(cx).read(cx).images.clone();
-        let same_day = local(written.at_ms, "%F") == today;
-        let time = local(written.at_ms, if same_day { "%H:%M" } else { "%-d %b %H:%M" });
-        let text = div().flex_1().min_w(px(0.));
-        let text = if written.tokens.iter().any(|t| matches!(t, Token::Emote(_))) {
-            let word = |word: &str| div().child(word.to_owned()).into_any_element();
-            let parts = written.tokens.iter().flat_map(|token| match token {
-                Token::Emote(emote) => {
-                    vec![emote_preview(emote.clone(), images.clone()).into_any_element()]
-                }
-                Token::Text(text) => text.split(' ').map(word).collect(),
-                Token::Link(url) => vec![word(url)],
-                Token::Mention(name) => vec![word(&format!("@{name}"))],
-            });
-            text.flex().flex_wrap().items_center().gap_x(px(4.)).children(parts)
-        } else {
-            text.child(written.text.clone())
+        let style = Rc::new(self.channel.read(cx).style.for_one_person());
+        let events = Rc::new(Events { card: cx.weak_entity(), drawn: self.drawn.clone() });
+        let row = |(number, row): &(u64, Rc<Row>)| RowElement {
+            row: row.clone(),
+            style: style.clone(),
+            images: images.clone(),
+            events: events.clone(),
+            number: *number,
+            targeted: false,
+            hovered: false,
+            selected: self.selection.as_ref().and_then(|s| s.part(*number)),
         };
-        div()
-            .flex()
-            .gap(px(8.))
-            .py(px(3.))
-            .text_size(px(12.5))
-            .when(written.deleted, |d| d.opacity(0.55).line_through())
-            .child(div().flex_none().text_color(p.dim).child(time))
-            .child(text)
-            .into_any_element()
+        self.written.iter().map(row).collect()
     }
 }
 
 impl Render for UserCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn.borrow_mut().clear();
         let p = ui::palette(cx);
         let hub = Hub::global(cx);
         let (login, room) = (self.user.login.clone(), self.channel.read(cx).login.clone());
@@ -579,9 +778,7 @@ impl Render for UserCard {
             ),
             None => ui::empty("Loading…", "", &p),
             Some((stats, _)) => {
-                let today = local(chat_core::now_ms(), "%F");
-                let messages: Vec<_> =
-                    self.written.iter().map(|w| self.message(w, &today, cx)).collect();
+                let messages = self.messages(cx);
                 let logged = stats.first_seen_ms.map(|since| {
                     let since = local(since, "%-d %b %Y");
                     div()
@@ -621,6 +818,9 @@ impl Render for UserCard {
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            // The rows have a margin of their own.
+                            .mx(px(-12.))
                             .when(messages.is_empty(), |d| {
                                 d.child(ui::empty("Nothing written yet", hint, &p))
                             })
@@ -681,6 +881,7 @@ impl Render for UserCard {
             })
             .children(if me { None } else { self.note(cx) })
             .child(body)
+            .child(self.mouse(cx))
     }
 }
 

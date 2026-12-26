@@ -42,9 +42,31 @@ pub struct RowStyle {
     pub hide_removed: bool,
     /// What the user wrote about people, by ID.
     pub notes: HashMap<String, String>,
+    /// Everything is by the same person, over many days, so it says when but not who.
+    pub one_person: bool,
 }
 
 impl RowStyle {
+    /// For what one person wrote, in their popup.
+    pub fn for_one_person(&self) -> Self {
+        Self {
+            revision: self.revision,
+            palette: Palette { background: self.palette.surface, ..self.palette.clone() },
+            font: self.font.clone(),
+            font_size: px(12.5),
+            emote_height: px(24.),
+            spacing: px(6.),
+            timestamps: true,
+            badges: false,
+            badge_art: Arc::default(),
+            alternate: false,
+            animation: Animation::Never,
+            hide_removed: self.hide_removed,
+            notes: HashMap::new(),
+            one_person: true,
+        }
+    }
+
     fn text_height(&self) -> Pixels {
         (self.font_size * 1.45).round()
     }
@@ -519,7 +541,10 @@ impl<'a> Builder<'a> {
         let style = self.style;
         let p = &style.palette;
         if style.timestamps && message.system.is_none() {
-            self.small(&clock(message.at_ms), p.dim.opacity(0.8));
+            let day = |at_ms| local(at_ms, "%F");
+            let old = style.one_person && day(message.at_ms) != day(chat_core::now_ms());
+            let time = local(message.at_ms, if old { "%-d %b %H:%M" } else { "%H:%M" });
+            self.small(&time, p.dim.opacity(0.8));
         }
         if message.first_message {
             self.chip("NEW", p.warning);
@@ -535,7 +560,12 @@ impl<'a> Builder<'a> {
         }
         let color = readable(message.color, p);
         let action = message.kind == Kind::Action;
-        self.text(&written_name(message), FontWeight::BOLD, color, Some(Hit::User));
+        if style.one_person {
+            // Copying still says who it was.
+            add_word(&mut self.text, &written_name(message));
+        } else {
+            self.text(&written_name(message), FontWeight::BOLD, color, Some(Hit::User));
+        }
         let body = if action { color } else { p.text };
         for token in &message.tokens {
             match token {

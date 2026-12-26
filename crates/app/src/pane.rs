@@ -8,7 +8,7 @@ use crate::{
     keys::{Complete, SHORTCUTS, current, pretty},
     picker::{EmotePicker, PickerEvent},
     row::{Hit, Row, RowElement, RowEvents},
-    select::{Drawn, Place, Selection, place_at},
+    select::{DRAG, Drawn, Place, Selection, place_at},
     ui::{self, Look},
 };
 use chat_core::{
@@ -34,9 +34,6 @@ use gpui_component::{
     switch::Switch,
 };
 use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
-
-/// How far the mouse moves before a click becomes a drag.
-const DRAG: Pixels = px(4.);
 
 /// The mouse button is down on a message.
 struct Press {
@@ -315,6 +312,9 @@ impl ChatPane {
             ("card", Some(row)) => {
                 let user = row.message.borrow().user.clone();
                 self.open_card(user, cx);
+                if let Some(card) = &self.card {
+                    card.update(cx, |card, _| card.demo());
+                }
             }
             ("target", _) => self.toggle_target(window, cx),
             ("menu", Some(row)) => self.menu = Some((gpui::point(px(200.), px(500.)), row)),
@@ -373,11 +373,16 @@ impl ChatPane {
         self.left_tail_at.get_or_insert(channel.added);
         (self.target, self.confirm_ban, self.hover) = (None, false, None);
         // Copying takes what was selected last.
+        self.collapse_input(cx);
+        self.let_go_in_card(cx);
+        cx.notify();
+    }
+
+    fn collapse_input(&self, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| {
             let end = input.selected_range().end;
             input.set_selected_range(end..end, cx);
         });
-        cx.notify();
     }
 
     fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -467,17 +472,26 @@ impl ChatPane {
     }
 
     fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(selection) = &self.selection else { return false };
+        let in_card = self.card.as_ref().and_then(|card| card.read(cx).selected_text(cx));
+        let Some(text) = in_card.or_else(|| self.selected_text(cx)) else { return false };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.show_toast("Copied".into(), false, false, cx);
+        true
+    }
+
+    fn selected_text(&self, cx: &App) -> Option<String> {
+        let selection = self.selection.as_ref()?;
         let channel = self.channel.read(cx);
         let rows = channel.log.iter().enumerate();
         let rows = rows.map(|(ix, row)| (channel.dropped + ix as u64, row));
         let text = selection.text(rows, channel.style.hide_removed);
-        if text.is_empty() {
-            return false;
-        }
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.show_toast("Copied".into(), false, false, cx);
-        true
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Whether there was text selected in the popup.
+    fn let_go_in_card(&self, cx: &mut Context<Self>) -> bool {
+        let Some(card) = &self.card else { return false };
+        card.update(cx, |card, cx| card.let_go(cx))
     }
 
     fn clicked(
@@ -492,12 +506,7 @@ impl ChatPane {
                 let user = row.message.borrow().user.clone();
                 self.open_card(user, cx);
             }
-            Some(Hit::Mention(name)) => {
-                let login = name.to_lowercase();
-                let known = self.channel.read(cx).people.get(&login).cloned();
-                let user = known.unwrap_or(User { id: String::new(), login, name });
-                self.open_card(user, cx);
-            }
+            Some(Hit::Mention(name)) => self.open_mentioned(name, cx),
             Some(Hit::Link(url)) => cx.open_url(&url),
             _ if self.can_moderate(cx) && !row.message.borrow().user.id.is_empty() => {
                 self.set_target(row.clone(), window, cx);
@@ -551,6 +560,19 @@ impl ChatPane {
     #[cfg(test)]
     pub fn user_card(&self) -> Option<&Entity<UserCard>> {
         self.card.as_ref()
+    }
+
+    pub fn open_mentioned(&mut self, name: String, cx: &mut Context<Self>) {
+        let login = name.to_lowercase();
+        let known = self.channel.read(cx).people.get(&login).cloned();
+        self.open_card(known.unwrap_or(User { id: String::new(), login, name }), cx);
+    }
+
+    /// Text in the popup was selected, and that is what copying takes now.
+    pub fn selected_in_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.let_go(cx);
+        self.collapse_input(cx);
+        self.focus(window, cx);
     }
 
     pub fn open_card(&mut self, user: User, cx: &mut Context<Self>) {
@@ -624,6 +646,9 @@ impl ChatPane {
     }
 
     fn target_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.target.is_none() && event.keystroke.key == "escape" && self.let_go_in_card(cx) {
+            return;
+        }
         if self.target.is_none() && event.keystroke.key == "escape" && self.selection.is_some() {
             return self.let_go(cx);
         }
@@ -1082,6 +1107,8 @@ impl ChatPane {
             self.suggestions.clear();
         } else if self.picker.take().is_some() {
             // Only the picker closes.
+        } else if self.let_go_in_card(cx) {
+            // The popup stays.
         } else if self.selection.is_some() {
             self.let_go(cx);
         } else if self.reply_to.take().is_none() && self.card.take().is_none() {

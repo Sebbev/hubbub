@@ -356,6 +356,11 @@ impl Hub {
         self.notes.as_ref().map(|notes| notes.get(user_id).unwrap_or_default())
     }
 
+    /// Everyone there is a note about, and the note.
+    pub fn noted(&self) -> Vec<(User, &str)> {
+        self.notes.as_ref().map(Notes::people).unwrap_or_default()
+    }
+
     /// By the ID of who they are about. None while viewers could see them.
     fn shown_notes(&self) -> HashMap<String, String> {
         let notes = self.notes.as_ref().filter(|_| !self.streaming());
@@ -373,6 +378,7 @@ impl Hub {
         if before.as_deref() != self.notes.as_ref().and_then(|notes| notes.get(&user.id)) {
             // The chat marks who has one.
             self.restyle(cx);
+            cx.notify();
         }
         cx.emit(HubEvent::Noted(user.id.clone()));
     }
@@ -484,6 +490,7 @@ impl Hub {
             animation: channel.animation.unwrap_or(a.animation),
             hide_removed: self.streaming(),
             notes: self.shown_notes(),
+            one_person: false,
         }
     }
 

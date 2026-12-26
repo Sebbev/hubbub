@@ -1861,3 +1861,103 @@ fn people_with_a_note_are_marked(cx: &mut TestAppContext) {
     app.hub.update(app.cx, |hub, cx| hub.set_note(&user, "", cx));
     assert_eq!(hover(&mut app, 0).0, None);
 }
+
+#[gpui::test]
+fn notes_are_listed_and_searched(cx: &mut TestAppContext) {
+    let mut app = start("notes", &[&["ann"]], cx);
+    app.sign_in();
+    let there = |app: &mut App, what: &'static str| {
+        app.draw();
+        app.cx.debug_bounds(what).is_some()
+    };
+    let click = |app: &mut App, what: &'static str| {
+        app.draw();
+        let at = app.cx.debug_bounds(what).unwrap_or_else(|| panic!("no {what}")).center();
+        app.cx.simulate_click(at, Modifiers::default());
+        app.draw();
+    };
+    assert!(!there(&mut app, "notes"), "no button without any");
+    for (name, text) in [("Zed", "plays bass"), ("bob", "Bass teacher"), ("Eve", "asks for VIP")] {
+        let user = User { id: format!("id-{name}"), login: name.to_lowercase(), name: name.into() };
+        app.hub.update(app.cx, |hub, cx| hub.set_note(&user, text, cx));
+    }
+    click(&mut app, "notes");
+    assert!(there(&mut app, "note-2") && !there(&mut app, "note-3"));
+    app.write("bass z");
+    assert!(there(&mut app, "note-0") && !there(&mut app, "note-1"));
+    click(&mut app, "note-0");
+    let card = app.pane().read_with(app.cx, |pane, _| pane.user_card().expect("open").clone());
+    assert_eq!(card.read_with(app.cx, |card, _| card.user.login.clone()), "zed");
+
+    let noted = |app: &mut App| app.hub.read_with(app.cx, |hub, _| hub.noted().len());
+    click(&mut app, "forget-0");
+    assert_eq!(noted(&mut app), 3, "asks first");
+    click(&mut app, "forget-0");
+    assert_eq!(noted(&mut app), 2);
+    assert!(!there(&mut app, "note-0"), "still searching");
+
+    app.keys("main-shift-n main-shift-n");
+    assert!(there(&mut app, "note-1"));
+    app.hub.update(app.cx, |hub, cx| hub.change(cx, |s| s.streamer_mode = StreamerMode::On));
+    assert!(!there(&mut app, "note-0") && !there(&mut app, "notes"), "viewers would see them");
+}
+
+#[gpui::test]
+fn text_in_the_user_card_can_be_selected(cx: &mut TestAppContext) {
+    let mut app = start("select-card", &[&["ann"]], cx);
+    app.sign_in();
+    app.say("ann", "1", "bob", "hello there");
+    app.say("ann", "2", "bob", "see https://example.com/x");
+    app.say("ann", "3", "eve", "hi");
+    let user = User { id: "id-bob".into(), login: "bob".into(), name: "bob".into() };
+    app.pane().update(app.cx, |pane, cx| pane.open_card(user, cx));
+    app.draw();
+    let card = app.pane().read_with(app.cx, |pane, _| pane.user_card().expect("open").clone());
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+    let drag = |app: &mut App, from: (usize, bool), to: (usize, bool)| {
+        app.draw();
+        let at = |(ix, end): (usize, bool)| {
+            let row = card.read_with(app.cx, |card, _| card.drawn(ix));
+            let x = if end { row.right() - px(2.) } else { row.left() + px(2.) };
+            gpui::point(x, row.center().y)
+        };
+        let (from, to) = (at(from), at(to));
+        app.cx.simulate_mouse_down(from, left, none);
+        app.cx.simulate_mouse_move(to, left, none);
+        app.cx.simulate_mouse_up(to, left, none);
+        app.draw();
+    };
+    let copied = |app: &mut App| {
+        app.cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        app.keys("main-c");
+        app.cx.read_from_clipboard().and_then(|item| item.text()).unwrap()
+    };
+    drag(&mut app, (1, false), (1, true));
+    assert_eq!(copied(&mut app), "hello there", "without the name, which isn't there");
+    drag(&mut app, (0, false), (1, true));
+    let both = "bob: see https://example.com/x\nbob: hello there";
+    assert_eq!(copied(&mut app), both);
+    app.say("ann", "4", "bob", "newer");
+    assert_eq!(copied(&mut app), both, "the same ones as before");
+    assert!(app.cx.opened_url().is_none(), "that was no click");
+
+    // Only what was selected last is copied.
+    let row = app.pane().read_with(app.cx, |pane, _| pane.drawn(2));
+    let y = row.center().y;
+    app.cx.simulate_mouse_down(gpui::point(row.left() + px(1.), y), left, none);
+    app.cx.simulate_mouse_move(gpui::point(row.left() + px(200.), y), left, none);
+    app.cx.simulate_mouse_up(gpui::point(row.left() + px(200.), y), left, none);
+    assert_eq!(copied(&mut app), "eve: hi");
+    drag(&mut app, (2, false), (2, true));
+    assert_eq!(copied(&mut app), "hello there");
+
+    app.keys("escape");
+    assert_eq!(copied(&mut app), "before");
+    let open = |app: &mut App| app.pane().read_with(app.cx, |pane, _| pane.user_card().is_some());
+    assert!(open(&mut app), "only lets go of the text");
+    drag(&mut app, (2, false), (2, true));
+    app.hub.update(app.cx, |hub, cx| hub.change(cx, |s| s.streamer_mode = StreamerMode::On));
+    assert_eq!(copied(&mut app), "before", "nothing that isn't shown");
+    app.keys("escape escape");
+    assert!(!open(&mut app));
+}

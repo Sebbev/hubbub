@@ -20,6 +20,7 @@ actions!(
         ShowSearch,
         ShowMentions,
         ShowQueue,
+        ShowNotes,
         ShowSettings,
         SelectMessage,
         ShowEmotes,
@@ -65,6 +66,7 @@ pub const SHORTCUTS: &[Shortcut] = shortcuts! {
     "search", "Search chat logs", "secondary-f", ShowSearch;
     "mentions", "Mentions", "secondary-shift-m", ShowMentions;
     "mod_queue", "Mod queue", "secondary-shift-u", ShowQueue;
+    "notes", "Your notes", "secondary-shift-n", ShowNotes;
     "select_message", "Pick a message with the keyboard", "secondary-j", SelectMessage;
     "emotes", "Pick an emote", "secondary-e", ShowEmotes;
     "undo_moderation", "Undo last timeout or ban", "secondary-alt-z", UndoModeration;

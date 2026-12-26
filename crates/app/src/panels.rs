@@ -1,11 +1,14 @@
-//! The panels beside the chats: mentions, the mod queue and log search.
+//! The panels beside the chats: mentions, notes, the mod queue and log search.
 
 use crate::{
     hub::{Hub, HubEvent, QueueItem},
     row::{clock, local},
     ui::{self, Look},
 };
-use chat_core::logs::{self, LogEntry, Query};
+use chat_core::{
+    logs::{self, LogEntry, Query},
+    message::User,
+};
 use gpui::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
@@ -20,7 +23,7 @@ use std::time::Duration;
 /// Open a user card in the given channel.
 pub struct ShowUser {
     pub channel: String,
-    pub user: chat_core::message::User,
+    pub user: User,
 }
 
 // Mentions
@@ -75,6 +78,129 @@ impl Render for MentionsPanel {
             .p(px(6.))
             .children(rows)
             .when(items.is_empty(), |d| d.child(ui::empty("No mentions yet", hint, &p)))
+    }
+}
+
+// Notes
+
+pub struct NotesPanel {
+    pub find: Entity<InputState>,
+    /// The ID of whose note goes away with one more click.
+    removing: Option<String>,
+    _subscriptions: [Subscription; 2],
+}
+
+/// Open their user card.
+impl EventEmitter<User> for NotesPanel {}
+
+impl NotesPanel {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Search names and notes"));
+        let _subscriptions = [
+            cx.observe(&Hub::global(cx), |_, _, cx| cx.notify()),
+            cx.subscribe(&find, |this, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.removing = None;
+                    cx.notify();
+                }
+            }),
+        ];
+        Self { find, removing: None, _subscriptions }
+    }
+
+    fn remove(&mut self, user: &User, cx: &mut Context<Self>) {
+        if self.removing.as_ref() == Some(&user.id) {
+            self.removing = None;
+            Hub::global(cx).update(cx, |hub, cx| hub.set_note(user, "", cx));
+        } else {
+            self.removing = Some(user.id.clone());
+        }
+        cx.notify();
+    }
+
+    /// The ones with every word that is searched for.
+    fn found(&self, cx: &Context<Self>) -> Vec<(User, String)> {
+        let words = self.find.read(cx).value().to_lowercase();
+        let matches = |(user, note): &(User, &str)| {
+            let all = format!("{} {} {note}", user.name, user.login).to_lowercase();
+            words.split_whitespace().all(|word| all.contains(word))
+        };
+        let noted = Hub::global(cx).read(cx).noted().into_iter().filter(matches);
+        noted.map(|(user, note)| (user, note.to_owned())).collect()
+    }
+}
+
+impl Render for NotesPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = ui::palette(cx);
+        let hub = Hub::global(cx).read(cx);
+        if hub.streaming() {
+            let hint = "Turn off streamer mode in Settings, Notifications to see them.";
+            return ui::empty("Hidden while you stream", hint, &p).into_any_element();
+        }
+        if hub.noted().is_empty() {
+            let hint = "Click a name in the chat to write down something about them. \
+                        Only you can see it.";
+            return ui::empty("No notes yet", hint, &p).into_any_element();
+        }
+        // The card is part of a chat.
+        let any_chat = !hub.channels.is_empty();
+        let found = self.found(cx);
+        let (none, hover) = (found.is_empty(), p.raised);
+        let rows = found.into_iter().enumerate().map(|(ix, (user, note))| {
+            let sure = self.removing.as_ref() == Some(&user.id);
+            let whose = user.clone();
+            let remove = if sure {
+                ui::button(("forget", ix), "Really remove?", Look::Danger, &p)
+            } else {
+                ui::icon_button(("forget", ix), "trash", "Remove the note", &p)
+            };
+            let remove = remove.debug_selector(move || format!("forget-{ix}")).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.remove(&whose, cx);
+                }),
+            );
+            div()
+                .id(("note", ix))
+                .debug_selector(move || format!("note-{ix}"))
+                .flex()
+                .gap(px(8.))
+                .p(px(10.))
+                .rounded(px(8.))
+                .hover(move |s| s.bg(hover))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(div().font_weight(FontWeight::BOLD).child(user.name.clone()))
+                        .child(note),
+                )
+                .child(div().flex_none().child(remove))
+                .when(any_chat && !user.login.is_empty(), |d| {
+                    d.cursor_pointer()
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(user.clone())))
+                })
+        });
+        let rows: Vec<_> = rows.collect();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().p(px(10.)).child(Input::new(&self.find).small().cleanable(true)))
+            .child(
+                div()
+                    .id("notes")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .px(px(6.))
+                    .children(rows)
+                    .when(none, |d| {
+                        d.child(ui::empty("Nothing found", "No name or note has those words.", &p))
+                    }),
+            )
+            .into_any_element()
     }
 }
 

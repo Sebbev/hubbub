@@ -4,6 +4,9 @@ use crate::row::{Row, word_at};
 use gpui::{Bounds, Pixels, Point, px};
 use std::{ops::Range, rc::Rc};
 
+/// How far the mouse moves before a click becomes a drag.
+pub const DRAG: Pixels = px(4.);
+
 /// A message's number, and a place in its text.
 pub type Place = (u64, usize);
 
