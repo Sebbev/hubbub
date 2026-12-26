@@ -8,6 +8,7 @@ use crate::{
     keys::{Complete, SHORTCUTS, current, pretty},
     picker::{EmotePicker, PickerEvent},
     row::{Hit, Row, RowElement, RowEvents},
+    select::{Drawn, Place, Selection, place_at},
     ui::{self, Look},
 };
 use chat_core::{
@@ -20,18 +21,33 @@ use chat_core::{
     settings::Animation,
 };
 use gpui::{
-    Anchor, AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FollowMode, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    ListAlignment, ListState, MouseButton, ParentElement, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, anchored, deferred, div,
-    list, prelude::FluentBuilder, px, relative,
+    Anchor, AnyElement, App, AppContext, Bounds, ClipboardItem, Context, DispatchPhase, Entity,
+    EventEmitter, FocusHandle, Focusable, FollowMode, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, anchored, deferred,
+    div, list, prelude::FluentBuilder, px, relative,
 };
 use gpui_component::{
     Sizable,
-    input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp},
+    input::{Copy, Escape, Input, InputEvent, InputState, MoveDown, MoveUp},
     switch::Switch,
 };
-use std::{ops::Range, rc::Rc, time::Duration};
+use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
+
+/// How far the mouse moves before a click becomes a drag.
+const DRAG: Pixels = px(4.);
+
+/// The mouse button is down on a message.
+struct Press {
+    row: Rc<Row>,
+    hit: Option<Hit>,
+    start: Point<Pixels>,
+    now: Point<Pixels>,
+    place: Place,
+    /// Selecting text, so letting go is no click.
+    selects: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PaneEvent {
@@ -70,6 +86,13 @@ pub struct ChatPane {
     menu: Option<(Point<Pixels>, Rc<Row>)>,
     hover: Option<(String, Point<Pixels>)>,
     hovered_row: Option<Rc<Row>>,
+    press: Option<Press>,
+    /// Where the last click was. The chat may have moved before the next one.
+    clicked: Option<Place>,
+    selection: Option<Selection>,
+    /// The chat only stands still because text is selected.
+    held: bool,
+    drawn: Rc<RefCell<Vec<Drawn>>>,
     toast: Option<Toast>,
     toasts: u64,
     options: bool,
@@ -81,6 +104,7 @@ pub struct ChatPane {
     events: Rc<dyn RowEvents>,
     _subscriptions: Vec<Subscription>,
     _card: Option<Subscription>,
+    _edge: Option<Task<()>>,
 }
 
 impl EventEmitter<PaneEvent> for ChatPane {}
@@ -94,11 +118,16 @@ impl Focusable for ChatPane {
 struct Events {
     pane: WeakEntity<ChatPane>,
     hub: Entity<Hub>,
+    drawn: Rc<RefCell<Vec<Drawn>>>,
 }
 
 impl RowEvents for Events {
-    fn pressed(&self, row: &Rc<Row>, hit: Option<Hit>, window: &mut Window, cx: &mut App) {
-        self.pane.update(cx, |pane, cx| pane.pressed(row, hit, window, cx)).ok();
+    fn pressed(&self, row: &Rc<Row>, hit: Option<Hit>, event: &MouseDownEvent, cx: &mut App) {
+        self.pane.update(cx, |pane, cx| pane.pressed(row, hit, event, cx)).ok();
+    }
+
+    fn drawn(&self, row: &Rc<Row>, number: u64, bounds: Bounds<Pixels>) {
+        self.drawn.borrow_mut().push(Drawn { number, row: row.clone(), bounds });
     }
 
     fn menu(&self, row: &Rc<Row>, at: Point<Pixels>, _: &mut Window, cx: &mut App) {
@@ -166,7 +195,9 @@ impl ChatPane {
                 }
             }),
         ];
-        let events = Rc::new(Events { pane: cx.weak_entity(), hub: hub.clone() });
+        let drawn = Rc::<RefCell<Vec<Drawn>>>::default();
+        let events =
+            Rc::new(Events { pane: cx.weak_entity(), hub: hub.clone(), drawn: drawn.clone() });
         Self {
             hub,
             login,
@@ -187,6 +218,11 @@ impl ChatPane {
             menu: None,
             hover: None,
             hovered_row: None,
+            press: None,
+            clicked: None,
+            selection: None,
+            held: false,
+            drawn,
             toast: None,
             toasts: 0,
             options: false,
@@ -197,6 +233,7 @@ impl ChatPane {
             events,
             _subscriptions: subscriptions,
             _card: None,
+            _edge: None,
         }
     }
 
@@ -223,12 +260,27 @@ impl ChatPane {
         if new == 0 && gone == 0 {
             return;
         }
+        if self.held || self.target.is_some() {
+            self.leave_end();
+        }
         self.seen = (added, dropped);
         if gone >= before {
             self.list.reset(len);
         } else {
             self.list.splice(before..before, new);
             self.list.splice(0..gone, 0);
+        }
+    }
+
+    /// At the very end the list knows no other place than the end, and so moves
+    /// with it. This makes it stay at what shows now.
+    fn leave_end(&self) {
+        let at_end = self.list.logical_scroll_top().item_ix >= self.list.item_count();
+        if let Some(first) = self.drawn.borrow().first().filter(|_| at_end) {
+            self.list.scroll_to(ListOffset {
+                item_ix: first.number.saturating_sub(self.seen.1) as usize,
+                offset_in_item: self.list.viewport_bounds().top() - first.bounds.top(),
+            });
         }
     }
 
@@ -265,6 +317,13 @@ impl ChatPane {
             ("target", _) => self.toggle_target(window, cx),
             ("menu", Some(row)) => self.menu = Some((gpui::point(px(200.), px(500.)), row)),
             ("emotes", _) => self.toggle_picker(window, cx),
+            ("select", _) => {
+                let channel = self.channel.read(cx);
+                let newest = channel.dropped + channel.log.len() as u64;
+                self.select((newest.saturating_sub(8), 14), 1, cx);
+                let to = (newest.saturating_sub(2), 18);
+                self.selection.iter_mut().for_each(|s| s.extend(to));
+            }
             ("complete", _) => {
                 self.input.update(cx, |input, cx| input.replace("hello :kek", window, cx));
             }
@@ -276,6 +335,150 @@ impl ChatPane {
     // Mouse
 
     fn pressed(
+        &mut self,
+        row: &Rc<Row>,
+        hit: Option<Hit>,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let at = event.position;
+        let Some(mut place) = place_at(&self.drawn.borrow(), at) else { return };
+        let extends = event.modifiers.shift && self.selection.is_some();
+        if extends {
+            self.selection.iter_mut().for_each(|s| s.extend(place));
+        } else if event.click_count > 1 {
+            place = self.clicked.unwrap_or(place);
+            self.select(place, event.click_count, cx);
+        } else {
+            self.selection = None;
+        }
+        self.clicked = Some(place);
+        let selects = extends || event.click_count > 1;
+        self.press = Some(Press { row: row.clone(), hit, start: at, now: at, place, selects });
+        cx.notify();
+    }
+
+    /// Starts a selection. The chat stands still, so that the text doesn't move away.
+    fn select(&mut self, place: Place, clicks: usize, cx: &mut Context<Self>) {
+        let channel = self.channel.read(cx);
+        let row = place.0.checked_sub(channel.dropped).and_then(|ix| channel.log.get(ix as usize));
+        let Some(plain) = row.map(|row| row.plain(channel.style.hide_removed)) else { return };
+        self.selection = Some(Selection::new(place, clicks, &plain.text));
+        if self.list.is_following_tail() || self.target.is_some() {
+            self.held = true;
+            self.list.set_follow_mode(FollowMode::Normal);
+        }
+        self.left_tail_at.get_or_insert(channel.added);
+        (self.target, self.confirm_ban, self.hover) = (None, false, None);
+        // Copying takes what was selected last.
+        self.input.update(cx, |input, cx| {
+            let end = input.selected_range().end;
+            input.set_selected_range(end..end, cx);
+        });
+        cx.notify();
+    }
+
+    fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(press) = &mut self.press else { return };
+        if event.pressed_button != Some(MouseButton::Left) {
+            // It was let go outside the window.
+            press.selects = true;
+            return self.released(window, cx);
+        }
+        press.now = event.position;
+        let far = press.now - press.start;
+        if !press.selects && (far.x.abs() > DRAG || far.y.abs() > DRAG) {
+            press.selects = true;
+            let place = press.place;
+            self.select(place, 1, cx);
+        }
+        if self.press.as_ref().is_some_and(|press| press.selects) {
+            self.stretch(cx);
+            self.scroll_at_edges(cx);
+        }
+    }
+
+    /// Selects up to where the mouse is.
+    fn stretch(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.press.as_ref().map(|press| press.now) else { return };
+        let place = place_at(&self.drawn.borrow(), at);
+        if let Some((selection, place)) = self.selection.as_mut().zip(place) {
+            selection.extend(place);
+            cx.notify();
+        }
+    }
+
+    /// Scrolls for as long as the mouse is held above or below the chat.
+    fn scroll_at_edges(&mut self, cx: &mut Context<Self>) {
+        if self._edge.is_some() {
+            return;
+        }
+        self._edge = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(30)).await;
+                let more = this.update(cx, |this, cx| {
+                    let Some(at) = this.press.as_ref().map(|press| press.now) else { return false };
+                    let view = this.list.viewport_bounds();
+                    let past = (at.y - view.top()).min(px(0.)) + (at.y - view.bottom()).max(px(0.));
+                    if past == px(0.) {
+                        return false;
+                    }
+                    this.leave_end();
+                    this.list.scroll_by((past / 2.).clamp(px(-40.), px(40.)));
+                    if this.list.is_following_tail() {
+                        this.held = true;
+                        this.list.set_follow_mode(FollowMode::Normal);
+                    }
+                    this.stretch(cx);
+                    true
+                });
+                if !more.unwrap_or(false) {
+                    break;
+                }
+            }
+            this.update(cx, |this, _| this._edge = None).ok();
+        }));
+    }
+
+    fn released(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(press) = self.press.take() else { return };
+        self.selection.take_if(|selection| selection.is_empty());
+        if self.selection.is_some() {
+            // Ready to copy, and to write.
+            self.focus(window, cx);
+        } else if !press.selects {
+            self.clicked(&press.row, press.hit, window, cx);
+        }
+        if self.selection.is_none() && self.target.is_none() {
+            self.let_go(cx);
+        }
+        cx.notify();
+    }
+
+    /// Nothing is selected any more, so the chat may move again.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.selection = None;
+        if std::mem::take(&mut self.held) {
+            self.follow(cx);
+        }
+        cx.notify();
+    }
+
+    fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(selection) = &self.selection else { return false };
+        let channel = self.channel.read(cx);
+        let rows = channel.log.iter().enumerate();
+        let rows = rows.map(|(ix, row)| (channel.dropped + ix as u64, row));
+        let text = selection.text(rows, channel.style.hide_removed);
+        if text.is_empty() {
+            return false;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.show_toast("Copied".into(), false, false, cx);
+        true
+    }
+
+    fn clicked(
         &mut self,
         row: &Rc<Row>,
         hit: Option<Hit>,
@@ -308,6 +511,9 @@ impl ChatPane {
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        if self.press.as_ref().is_some_and(|press| press.selects) {
+            return;
+        }
         let label = match hit {
             Some(Hit::Emote(e)) => Some(format!("{} · {}", e.name, e.provider.label())),
             Some(Hit::Badge(title)) => Some(title),
@@ -320,6 +526,18 @@ impl ChatPane {
             self.hovered_row = Some(row.clone());
             cx.notify();
         }
+    }
+
+    /// Where a message is on the screen, counted from the first one.
+    #[cfg(test)]
+    pub fn drawn(&self, number: u64) -> Bounds<Pixels> {
+        let drawn = self.drawn.borrow();
+        drawn.iter().find(|d| d.number == number).expect("on the screen").bounds
+    }
+
+    #[cfg(test)]
+    pub fn stands_still(&self) -> bool {
+        !self.list.is_following_tail()
     }
 
     #[cfg(test)]
@@ -341,10 +559,12 @@ impl ChatPane {
     // Keyboard moderation
 
     fn set_target(&mut self, row: Rc<Row>, window: &mut Window, cx: &mut Context<Self>) {
-        self.list.pause_following_tail();
+        // Only pausing would end at the next frame when the newest message shows.
+        self.list.set_follow_mode(FollowMode::Normal);
         self.left_tail_at.get_or_insert(self.channel.read(cx).added);
         self.confirm_ban = false;
         self.target = Some(row);
+        self.selection = None;
         self.target_focus.focus(window, cx);
         cx.notify();
     }
@@ -370,6 +590,7 @@ impl ChatPane {
 
     fn follow(&mut self, cx: &mut Context<Self>) {
         self.left_tail_at = None;
+        self.held = false;
         self.list.set_follow_mode(FollowMode::Tail);
         self.list.scroll_to_end();
         cx.notify();
@@ -395,6 +616,9 @@ impl ChatPane {
     }
 
     fn target_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.target.is_none() && event.keystroke.key == "escape" && self.selection.is_some() {
+            return self.let_go(cx);
+        }
         let Some(target) = self.target.clone() else { return };
         let modifiers = event.keystroke.modifiers;
         if modifiers.platform || modifiers.control || modifiers.alt {
@@ -850,6 +1074,8 @@ impl ChatPane {
             self.suggestions.clear();
         } else if self.picker.take().is_some() {
             // Only the picker closes.
+        } else if self.selection.is_some() {
+            self.let_go(cx);
         } else if self.reply_to.take().is_none() && self.card.take().is_none() {
             self.follow(cx);
         }
@@ -1020,11 +1246,15 @@ impl ChatPane {
         let (channel, events) = (self.channel.clone(), self.events.clone());
         let images = self.hub.read(cx).images.clone();
         let (target, hovered) = (self.target.clone(), self.hovered_row.clone());
+        let selection = self.selection.clone();
         list(self.list.clone(), move |ix, _, cx| {
             let channel = channel.read(cx);
             let Some(row) = channel.log.get(ix).cloned() else { return div().into_any_element() };
             let is = |other: &Option<Rc<Row>>| other.as_ref().is_some_and(|r| Rc::ptr_eq(r, &row));
+            let number = channel.dropped + ix as u64;
             RowElement {
+                number,
+                selected: selection.as_ref().and_then(|s| s.part(number)),
                 targeted: is(&target),
                 hovered: is(&hovered),
                 style: channel.style.clone(),
@@ -1035,6 +1265,24 @@ impl ChatPane {
             .into_any_element()
         })
         .size_full()
+    }
+
+    /// Hears about the mouse everywhere, since a drag may leave the chat.
+    fn mouse(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (moved, released) = (cx.weak_entity(), cx.weak_entity());
+        let listen = move |_, _, window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    moved.update(cx, |pane, cx| pane.moved(event, window, cx)).ok();
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                    released.update(cx, |pane, cx| pane.released(window, cx)).ok();
+                }
+            });
+        };
+        gpui::canvas(|_, _, _| (), listen).absolute().size(px(0.))
     }
 
     fn context_menu(&self, at: Point<Pixels>, row: &Rc<Row>, cx: &mut Context<Self>) -> AnyElement {
@@ -1054,6 +1302,14 @@ impl ChatPane {
                 this.hide(&login, true, cx);
             }),
         ];
+        if self.selection.is_some() {
+            items.insert(
+                0,
+                ("copy", "Copy selected text", |this, _, _, cx| {
+                    this.copy_selection(cx);
+                }),
+            );
+        }
         if can_moderate {
             items.push(("trash", "Remove message", |this, row, _, cx| this.delete(&row, cx)));
             items.push(("shield", "Pick for keyboard actions", |this, row, window, cx| {
@@ -1444,8 +1700,14 @@ impl Render for ChatPane {
             self.left_tail_at = Some(self.channel.read(cx).added);
         }
         self.sync(cx);
+        self.drawn.borrow_mut().clear();
         let p = ui::palette(cx);
         div()
+            .on_action(cx.listener(|this, _: &Copy, _, cx| {
+                if !this.copy_selection(cx) {
+                    cx.propagate();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -1471,6 +1733,7 @@ impl Render for ChatPane {
                         }
                     }))
                     .child(self.messages(cx))
+                    .child(self.mouse(cx))
                     .children(self.floating(cx)),
             )
             .child(self.composer(cx))

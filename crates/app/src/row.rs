@@ -18,6 +18,7 @@ use gpui::{
 };
 use std::{
     cell::{Cell, RefCell},
+    ops::Range,
     rc::Rc,
     sync::Arc,
 };
@@ -75,6 +76,94 @@ struct Piece {
     height: Pixels,
     kind: Kind_,
     hit: Option<Hit>,
+    line: usize,
+    /// Which part of the row's text this is, if it can be selected.
+    span: Option<Range<usize>>,
+}
+
+/// What can be selected and copied of a row, the same however it is wrapped.
+#[derive(Debug, Default, PartialEq)]
+pub struct Plain {
+    pub text: String,
+    /// Where the name of who wrote it is.
+    pub name: Range<usize>,
+}
+
+impl Plain {
+    fn new(message: &Message, shown: Shown) -> Self {
+        let mut plain = Self::default();
+        match shown {
+            Shown::Nothing => {}
+            Shown::Removed => plain.words(REMOVED),
+            Shown::All => {
+                if let Some(system) = &message.system {
+                    plain.words(system);
+                }
+                if message.system.is_none() || !message.text.is_empty() {
+                    if !plain.text.is_empty() {
+                        plain.text.push('\n');
+                    }
+                    let start = plain.text.len();
+                    plain.words(&written_name(message));
+                    plain.name = start..plain.text.len();
+                    for token in &message.tokens {
+                        match token {
+                            Token::Text(text) | Token::Link(text) => plain.words(text),
+                            Token::Mention(name) => plain.words(&format!("@{name}")),
+                            Token::Emote(emote) => plain.words(&emote.name),
+                        }
+                    }
+                }
+            }
+        }
+        plain
+    }
+
+    fn words(&mut self, text: &str) {
+        for word in text.split(' ').filter(|w| !w.is_empty()) {
+            add_word(&mut self.text, word);
+        }
+    }
+}
+
+const REMOVED: &str = "Message removed";
+
+fn add_word(text: &mut String, word: &str) -> Range<usize> {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push(' ');
+    }
+    let start = text.len();
+    text.push_str(word);
+    start..text.len()
+}
+
+/// Names in other scripts also show the login, which commands need.
+fn written_name(message: &Message) -> String {
+    let user = &message.user;
+    let name = if user.name.eq_ignore_ascii_case(&user.login) {
+        user.name.clone()
+    } else {
+        format!("{}\u{a0}({})", user.name, user.login)
+    };
+    if message.kind == Kind::Action { name } else { format!("{name}:") }
+}
+
+/// The word around a place in a text, or the signs there if it is none.
+pub fn word_at(text: &str, at: usize) -> Range<usize> {
+    let kind = |c: char| if c.is_whitespace() { 0 } else { 1 + u8::from(is_word(c)) };
+    let at = text.floor_char_boundary(at);
+    let (before, after) = text.split_at(at);
+    let sides = [before.chars().next_back(), after.chars().next()];
+    // The place is between two letters, so the better one of them counts.
+    let wanted = sides.into_iter().flatten().map(kind).max().unwrap_or(0);
+    let same = |c: &char| kind(*c) == wanted;
+    let left: usize = before.chars().rev().take_while(same).map(char::len_utf8).sum();
+    let right: usize = after.chars().take_while(same).map(char::len_utf8).sum();
+    at - left..at + right
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 /// How much of a message shows.
@@ -94,9 +183,72 @@ pub struct Layout {
     shown: Shown,
     pub height: Pixels,
     pieces: Vec<Piece>,
+    /// Top and height.
+    lines: Vec<(Pixels, Pixels)>,
 }
 
 impl Layout {
+    /// The place in the row's text that is closest to a point.
+    pub fn place(&self, at: Point<Pixels>) -> usize {
+        let all = || self.pieces.iter().filter_map(|p| Some((p, p.span.clone()?)));
+        let below = |line: usize| at.y < self.lines[line].0 + self.lines[line].1;
+        let line = all().map(|(p, _)| p.line).find(|line| below(*line));
+        let Some(line) = line.or_else(|| all().next_back().map(|(p, _)| p.line)) else { return 0 };
+        let mut place = None;
+        for (piece, span) in all().filter(|(p, _)| p.line == line) {
+            let x = at.x - piece.at.x;
+            place.get_or_insert(span.start);
+            if x >= piece.width {
+                place = Some(span.end);
+            } else if x > px(0.) {
+                place = Some(match &piece.kind {
+                    Kind_::Text(text) => span.start + text.closest_index_for_x(x),
+                    _ if x < piece.width / 2. => span.start,
+                    _ => span.end,
+                });
+            }
+        }
+        place.unwrap_or(0)
+    }
+
+    fn selectable(&self, at: Point<Pixels>) -> bool {
+        let inside = |p: &Piece| Bounds::new(p.at, size(p.width, p.height)).contains(&at);
+        self.pieces.iter().any(|p| p.span.is_some() && inside(p))
+    }
+
+    /// The areas behind a part of the row's text, one for each line.
+    fn behind(&self, part: &Range<usize>) -> Vec<Bounds<Pixels>> {
+        let mut areas: Vec<(usize, Pixels, Pixels)> = Vec::new();
+        for piece in &self.pieces {
+            let Some(span) = &piece.span else { continue };
+            let (from, to) = (part.start.max(span.start), part.end.min(span.end));
+            if from >= to {
+                continue;
+            }
+            let (left, right) = match &piece.kind {
+                Kind_::Text(text) => {
+                    let right = if to == span.end {
+                        piece.width
+                    } else {
+                        text.x_for_index(to - span.start)
+                    };
+                    (text.x_for_index(from - span.start), right)
+                }
+                _ => (px(0.), piece.width),
+            };
+            let (left, right) = (piece.at.x + left, piece.at.x + right);
+            match areas.last_mut() {
+                Some(area) if area.0 == piece.line => area.2 = area.2.max(right),
+                _ => areas.push((piece.line, left, right)),
+            }
+        }
+        let area = |(line, left, right): (usize, Pixels, Pixels)| {
+            let (top, height) = self.lines[line];
+            Bounds::new(point(left, top), size(right - left, height))
+        };
+        areas.into_iter().map(area).collect()
+    }
+
     pub fn hit(&self, at: Point<Pixels>) -> Option<&Hit> {
         let inside = |p: &&Piece| Bounds::new(p.at, size(p.width, p.height)).contains(&at);
         self.pieces.iter().rev().filter(inside).find_map(|p| p.hit.as_ref())
@@ -131,6 +283,23 @@ impl Row {
         }
     }
 
+    /// Where the row was last drawn, if it still is.
+    pub fn drawn(&self) -> Option<Rc<Layout>> {
+        self.layout.borrow().clone()
+    }
+
+    fn shown(&self, hide_removed: bool) -> Shown {
+        match (self.hidden.get(), self.deleted.get() && hide_removed) {
+            (true, _) => Shown::Nothing,
+            (_, true) => Shown::Removed,
+            _ => Shown::All,
+        }
+    }
+
+    pub fn plain(&self, hide_removed: bool) -> Plain {
+        Plain::new(&self.message.borrow(), self.shown(hide_removed))
+    }
+
     pub fn layout(
         &self,
         width: Pixels,
@@ -138,11 +307,7 @@ impl Row {
         images: &ImageStore,
         window: &Window,
     ) -> Rc<Layout> {
-        let shown = match (self.hidden.get(), self.deleted.get() && style.hide_removed) {
-            (true, _) => Shown::Nothing,
-            (_, true) => Shown::Removed,
-            _ => Shown::All,
-        };
+        let shown = self.shown(style.hide_removed);
         if let Some(layout) = &*self.layout.borrow()
             && layout.shown == shown
             && layout.width == width
@@ -171,6 +336,9 @@ struct Builder<'a> {
     y: Pixels,
     line_start: usize,
     pieces: Vec<Piece>,
+    lines: Vec<(Pixels, Pixels)>,
+    /// The same as in `Plain`.
+    text: String,
     guessed: bool,
 }
 
@@ -184,6 +352,8 @@ impl<'a> Builder<'a> {
             y: style.spacing / 2.,
             line_start: 0,
             pieces: Vec::new(),
+            lines: Vec::new(),
+            text: String::new(),
             guessed: false,
         }
     }
@@ -208,16 +378,26 @@ impl<'a> Builder<'a> {
         for piece in line {
             piece.at.y = (self.y + (tallest - piece.height) / 2.).round();
         }
+        self.lines.push((self.y, tallest));
         self.y += tallest;
         self.x = PAD_X;
         self.line_start = self.pieces.len();
     }
 
-    fn place(&mut self, width: Pixels, height: Pixels, gap: Pixels, kind: Kind_, hit: Option<Hit>) {
+    fn place(
+        &mut self,
+        width: Pixels,
+        height: Pixels,
+        gap: Pixels,
+        kind: Kind_,
+        hit: Option<Hit>,
+        span: Option<Range<usize>>,
+    ) {
         if self.x + width > self.width - PAD_X && self.x > PAD_X {
             self.break_line();
         }
-        self.pieces.push(Piece { at: point(self.x, px(0.)), width, height, kind, hit });
+        let (at, line) = (point(self.x, px(0.)), self.lines.len());
+        self.pieces.push(Piece { at, width, height, kind, hit, line, span });
         self.x += width + gap;
     }
 
@@ -227,10 +407,12 @@ impl<'a> Builder<'a> {
         let room = self.width - PAD_X * 2.;
         for word in text.split(' ').filter(|w| !w.is_empty()) {
             let mut word = word;
+            let mut span = add_word(&mut self.text, word);
             loop {
                 let line = self.shape(word, size, weight, color);
                 if line.width() <= room || word.chars().nth(1).is_none() {
-                    self.place(line.width(), height, gap, Kind_::Text(line), hit.clone());
+                    let span = Some(span);
+                    self.place(line.width(), height, gap, Kind_::Text(line), hit.clone(), span);
                     break;
                 }
                 // Longer than a whole line, such as a link or keyboard mashing.
@@ -240,7 +422,9 @@ impl<'a> Builder<'a> {
                 }
                 let (head, tail) = word.split_at(cut);
                 let line = self.shape(head, size, weight, color);
-                self.place(line.width(), height, px(0.), Kind_::Text(line), hit.clone());
+                let part = Some(span.start..span.start + cut);
+                self.place(line.width(), height, px(0.), Kind_::Text(line), hit.clone(), part);
+                span.start += cut;
                 word = tail;
                 if word.is_empty() {
                     break;
@@ -251,24 +435,24 @@ impl<'a> Builder<'a> {
 
     fn small(&mut self, text: &str, color: Hsla) {
         let line = self.shape(text, self.style.small(), FontWeight::NORMAL, color);
-        self.place(line.width(), self.style.text_height(), px(7.), Kind_::Text(line), None);
+        self.place(line.width(), self.style.text_height(), px(7.), Kind_::Text(line), None, None);
     }
 
     fn chip(&mut self, text: &str, color: Hsla) {
         let line = self.shape(text, (self.style.font_size * 0.66).round(), FontWeight::BOLD, color);
         let height = (self.style.font_size * 1.1).round();
-        self.place(line.width() + px(8.), height, px(5.), Kind_::Chip(line, color), None);
+        self.place(line.width() + px(8.), height, px(5.), Kind_::Chip(line, color), None, None);
     }
 
     fn build(mut self, message: &Message, shown: Shown, images: &ImageStore) -> Layout {
         let p = &self.style.palette;
         if shown == Shown::Nothing {
             let (width, style) = (self.width, self.style.revision);
-            let (height, pieces) = (px(0.), Vec::new());
-            return Layout { width, style, guessed: None, shown, height, pieces };
+            let (height, pieces, lines) = (px(0.), Vec::new(), Vec::new());
+            return Layout { width, style, guessed: None, shown, height, pieces, lines };
         }
         if shown == Shown::Removed {
-            self.text("Message removed", FontWeight::NORMAL, p.dim, None);
+            self.text(REMOVED, FontWeight::NORMAL, p.dim, None);
             self.break_line();
             return self.finish(shown, images);
         }
@@ -287,9 +471,13 @@ impl<'a> Builder<'a> {
             }
         }
         if message.system.is_none() || !message.text.is_empty() {
+            if !self.text.is_empty() {
+                self.text.push('\n');
+            }
             self.chat(message, images);
         }
         self.break_line();
+        debug_assert_eq!(self.text, Plain::new(message, shown).text);
         self.finish(shown, images)
     }
 
@@ -301,6 +489,7 @@ impl<'a> Builder<'a> {
             shown,
             height: self.y + self.style.spacing / 2.,
             pieces: self.pieces,
+            lines: self.lines,
         }
     }
 
@@ -316,7 +505,7 @@ impl<'a> Builder<'a> {
             let text = format!("{}…", &text[..cut]);
             line = self.shape(&text, self.style.small(), FontWeight::NORMAL, color);
         }
-        self.place(line.width(), self.style.text_height(), px(0.), Kind_::Text(line), None);
+        self.place(line.width(), self.style.text_height(), px(0.), Kind_::Text(line), None, None);
     }
 
     fn chat(&mut self, message: &Message, images: &ImageStore) {
@@ -333,17 +522,9 @@ impl<'a> Builder<'a> {
                 self.badge(badge);
             }
         }
-        let user = &message.user;
         let color = readable(message.color, p);
         let action = message.kind == Kind::Action;
-        // Names in other scripts also show the login, which commands need.
-        let name = if user.name.eq_ignore_ascii_case(&user.login) {
-            user.name.clone()
-        } else {
-            format!("{}\u{a0}({})", user.name, user.login)
-        };
-        let name = if action { name } else { format!("{name}:") };
-        self.text(&name, FontWeight::BOLD, color, Some(Hit::User));
+        self.text(&written_name(message), FontWeight::BOLD, color, Some(Hit::User));
         let body = if action { color } else { p.text };
         for token in &message.tokens {
             match token {
@@ -365,7 +546,7 @@ impl<'a> Builder<'a> {
         if let Some(art) = self.style.badge_art.get(badge) {
             let size = (self.style.font_size * 1.25).round();
             let hit = Some(Hit::Badge(art.title.clone()));
-            return self.place(size, size, px(4.), Kind_::Badge(art.clone()), hit);
+            return self.place(size, size, px(4.), Kind_::Badge(art.clone()), hit, None);
         }
         // The ones that matter most still show without their picture.
         match badge.set() {
@@ -384,15 +565,17 @@ impl<'a> Builder<'a> {
         let width = (height * aspect.unwrap_or(1.)).min(self.width - PAD_X * 2.);
         let hit = Some(Hit::Emote(emote.clone()));
         let kind = Kind_::Emote(emote.clone());
+        let span = Some(add_word(&mut self.text, &emote.name));
         if is_overlay(token)
             && let Some(below) = self.pieces[self.line_start..].last()
             && matches!(below.kind, Kind_::Emote(_))
         {
             let at = point(below.at.x + (below.width - width) / 2., px(0.));
-            self.pieces.push(Piece { at, width, height, kind, hit });
+            let line = self.lines.len();
+            self.pieces.push(Piece { at, width, height, kind, hit, line, span });
             return;
         }
-        self.place(width, height, px(4.), kind, hit);
+        self.place(width, height, px(4.), kind, hit, span);
     }
 }
 
@@ -412,7 +595,9 @@ pub fn local(at_ms: i64, format: &str) -> String {
 
 /// What the pane showing a row wants to hear about.
 pub trait RowEvents: 'static {
-    fn pressed(&self, row: &Rc<Row>, hit: Option<Hit>, window: &mut Window, cx: &mut App);
+    fn pressed(&self, row: &Rc<Row>, hit: Option<Hit>, event: &MouseDownEvent, cx: &mut App);
+    /// Where a row is on the screen.
+    fn drawn(&self, row: &Rc<Row>, number: u64, bounds: Bounds<Pixels>);
     fn menu(&self, row: &Rc<Row>, at: Point<Pixels>, window: &mut Window, cx: &mut App);
     fn hovered(&self, row: &Rc<Row>, hit: Option<Hit>, at: Point<Pixels>, cx: &mut App);
     /// An animated emote was painted, so another frame is needed soon.
@@ -424,8 +609,11 @@ pub struct RowElement {
     pub style: Rc<RowStyle>,
     pub images: Rc<RefCell<ImageStore>>,
     pub events: Rc<dyn RowEvents>,
+    /// Counts from the first message the chat ever had.
+    pub number: u64,
     pub targeted: bool,
     pub hovered: bool,
+    pub selected: Option<Range<usize>>,
 }
 
 impl Element for RowElement {
@@ -491,7 +679,12 @@ impl Element for RowElement {
         if layout.shown == Shown::Nothing {
             return;
         }
+        self.events.drawn(&self.row, self.number, bounds);
         self.paint_background(bounds, window);
+        for area in self.selected.iter().flat_map(|part| layout.behind(part)) {
+            let area = Bounds::new(bounds.origin + area.origin, area.size);
+            window.paint_quad(fill(area, self.style.palette.accent.opacity(0.35)));
+        }
         let scale = window.scale_factor();
         let mut animated = false;
         for piece in &layout.pieces {
@@ -581,10 +774,14 @@ impl RowElement {
     ) {
         let origin = bounds.origin;
         let over = move |layout: &Layout, at: Point<Pixels>| layout.hit(at - origin).cloned();
-        if hitbox.is_hovered(window)
-            && over(layout, window.mouse_position()).is_some_and(|h| !matches!(h, Hit::Emote(_)))
-        {
-            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+        if hitbox.is_hovered(window) {
+            let at = window.mouse_position();
+            let style = match over(layout, at) {
+                Some(Hit::Emote(_)) | None if layout.selectable(at - origin) => CursorStyle::IBeam,
+                Some(Hit::Emote(_)) | None => CursorStyle::Arrow,
+                _ => CursorStyle::PointingHand,
+            };
+            window.set_cursor_style(style, hitbox);
         }
         let (row, events, hits, area) =
             (self.row.clone(), self.events.clone(), layout.clone(), hitbox.clone());
@@ -594,7 +791,7 @@ impl RowElement {
             }
             match event.button {
                 MouseButton::Left => {
-                    events.pressed(&row, over(&hits, event.position), window, cx);
+                    events.pressed(&row, over(&hits, event.position), event, cx);
                 }
                 MouseButton::Right => events.menu(&row, event.position, window, cx),
                 _ => {}
@@ -607,5 +804,47 @@ impl RowElement {
                 events.hovered(&row, over(&hits, event.position), event.position, cx);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chat_core::message::User;
+
+    #[test]
+    fn finds_words() {
+        let text = "ann: hej på dig_1, ok?!";
+        let word = |at: usize| &text[word_at(text, at)];
+        let at = |part: &str| text.find(part).unwrap();
+        assert_eq!((word(0), word(3)), ("ann", "ann"));
+        assert_eq!((word(at("å")), word(at("dig") + 4)), ("på", "dig_1"));
+        assert_eq!(word(text.len()), "?!");
+        assert_eq!(word_at("", 0), 0..0);
+        assert_eq!(word_at("å", 1), 0..2, "never inside a letter");
+    }
+
+    #[test]
+    fn copies_what_is_shown() {
+        let user = User { id: "1".into(), login: "bob".into(), name: "ボブ".into() };
+        let tokens = vec![
+            Token::Text("look  at".into()),
+            Token::Mention("eve".into()),
+            Token::Emote(Arc::new(Emote::twitch("25", "Kappa"))),
+        ];
+        let text = "look  at @eve Kappa".to_owned();
+        let mut message = Message { user, text, tokens, ..Default::default() };
+        let row = Row::new(message.clone(), false);
+        let plain = row.plain(true);
+        assert_eq!(plain.text, "ボブ\u{a0}(bob): look at @eve Kappa");
+        assert_eq!(&plain.text[plain.name], "ボブ\u{a0}(bob):");
+        row.deleted.set(true);
+        assert_eq!(row.plain(true).text, REMOVED);
+        assert!(row.plain(false).text.contains("Kappa"));
+        row.hidden.set(true);
+        assert_eq!(row.plain(false), Plain::default());
+        message.system = Some("Bob subscribed".into());
+        let plain = Row::new(message, false).plain(true);
+        assert!(plain.text.starts_with("Bob subscribed\nボブ"));
     }
 }

@@ -16,6 +16,7 @@ mod picker;
 mod player;
 mod previews;
 mod row;
+mod select;
 mod settings_view;
 mod stage;
 mod streaming;

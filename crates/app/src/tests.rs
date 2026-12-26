@@ -1713,3 +1713,113 @@ fn a_user_card_keeps_up_and_helps_to_write(cx: &mut TestAppContext) {
     open(&mut app, "me");
     assert!(!there(&mut app, "card-mention") && !there(&mut app, "card-mod"));
 }
+
+#[gpui::test]
+fn text_in_the_chat_can_be_selected(cx: &mut TestAppContext) {
+    let mut app = start("select", &[&["ann"]], cx);
+    app.sign_in();
+    for (id, login, text) in [("1", "bob", "hello there"), ("2", "eve", "hi"), ("3", "zed", "last")]
+    {
+        app.say("ann", id, login, text);
+    }
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+    let at = |app: &mut App, number: u64, x: f32| {
+        app.draw();
+        let row = app.pane().read_with(app.cx, |pane, _| pane.drawn(number));
+        gpui::point((row.left() + px(x)).min(row.right() - px(1.)), row.center().y)
+    };
+    let drag = |app: &mut App, from: (u64, f32), to: (u64, f32)| {
+        let (from, to) = (at(app, from.0, from.1), at(app, to.0, to.1));
+        app.cx.simulate_mouse_down(from, left, none);
+        app.cx.simulate_mouse_move(from + (to - from) / 2., left, none);
+        app.cx.simulate_mouse_move(to, left, none);
+        app.cx.simulate_mouse_up(to, left, none);
+        app.draw();
+    };
+    let copied = |app: &mut App| {
+        app.cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        app.keys("main-c");
+        app.cx.read_from_clipboard().and_then(|item| item.text()).unwrap()
+    };
+    let still = |app: &mut App| app.pane().read_with(app.cx, |pane, _| pane.stands_still());
+    const END: f32 = 5000.;
+
+    app.write("draft");
+    app.keys("main-a");
+    drag(&mut app, (0, 1.), (2, END));
+    assert_eq!(copied(&mut app), "bob: hello there\neve: hi\nzed: last");
+    assert!(still(&mut app));
+    app.say("ann", "4", "eve", "more");
+    drag(&mut app, (1, END), (1, 1.));
+    assert_eq!(copied(&mut app), "eve: hi", "backwards, and only this one");
+    assert!(app.pane().read_with(app.cx, |pane, _| pane.user_card().is_none()));
+    app.write("!");
+    assert_eq!(app.typed(), "draft!", "goes on writing, and nothing was replaced");
+
+    app.keys("escape");
+    assert!(!still(&mut app));
+    assert_eq!(copied(&mut app), "before", "nothing is selected any more");
+    app.keys("main-a");
+    assert_eq!(copied(&mut app), "draft!", "the text field still copies");
+
+    // Two clicks take a word, three the message, and one more lets go.
+    let click = |app: &mut App, place: (u64, f32), click_count: usize| {
+        let position = at(app, place.0, place.1);
+        let down = gpui::MouseDownEvent {
+            button: left,
+            position,
+            modifiers: none,
+            click_count,
+            first_mouse: false,
+        };
+        app.cx.simulate_event(down);
+        app.cx.simulate_mouse_up(position, left, none);
+        app.draw();
+    };
+    click(&mut app, (0, END), 1);
+    click(&mut app, (0, END), 2);
+    assert_eq!(copied(&mut app), "there");
+    click(&mut app, (0, END), 3);
+    assert_eq!(copied(&mut app), "bob: hello there");
+    app.keys("main-j");
+    app.keys("escape");
+    click(&mut app, (0, END), 1);
+    assert_eq!(copied(&mut app), "before");
+
+    app.keys("escape");
+
+    // With more messages than fit, the ones that come don't move the text.
+    for n in 5..100 {
+        app.say("ann", &n.to_string(), "bob", &format!("number {n}"));
+    }
+    let newest = 98;
+    let place = at(&mut app, newest, 0.).y;
+    drag(&mut app, (newest, 1.), (newest - 1, 1.));
+    app.draw();
+    app.say("ann", "100", "eve", "one more");
+    app.say("ann", "101", "eve", "and more");
+    assert_eq!(at(&mut app, newest, 0.).y, place);
+    assert_eq!(copied(&mut app), "bob: number 98");
+    app.keys("escape");
+    assert!(at(&mut app, newest, 0.).y < place, "follows the chat again");
+
+    // The same goes for a message that is picked.
+    app.keys("main-j");
+    let place = at(&mut app, newest + 2, 0.).y;
+    app.say("ann", "102", "eve", "even more");
+    assert_eq!(at(&mut app, newest + 2, 0.).y, place);
+
+    // Holding the mouse above the chat scrolls to older messages.
+    app.keys("escape");
+    let from = at(&mut app, newest, 1.);
+    app.cx.simulate_mouse_down(from, left, none);
+    app.cx.simulate_mouse_move(gpui::point(from.x, px(-60.)), left, none);
+    for _ in 0..200 {
+        app.cx.executor().advance_clock(std::time::Duration::from_millis(30));
+        app.draw();
+    }
+    app.cx.simulate_mouse_up(gpui::point(from.x, px(-60.)), left, none);
+    let text = copied(&mut app);
+    assert!(text.starts_with("bob: hello there\neve: hi\n"), "{text}");
+    assert_eq!(text.lines().count(), newest as usize);
+}

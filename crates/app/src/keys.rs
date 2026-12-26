@@ -2,6 +2,7 @@
 
 use chat_core::Settings;
 use gpui::{Action, App, KeyBinding, NoAction, actions};
+use gpui_component::input::Copy;
 
 actions!(
     chat,
@@ -101,6 +102,8 @@ pub fn apply(before: Option<&Settings>, now: &Settings, cx: &mut App) -> Vec<Str
             KeyBinding::new("escape", Dismiss, Some("Dialog")),
             KeyBinding::new("escape", Dismiss, Some("Dialog > Input")),
         ]);
+        let main = if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" };
+        cx.bind_keys([KeyBinding::new(main, Copy, Some("Picking"))]);
         let quit = bind("secondary-q", Box::new(Quit), cx);
         cx.bind_keys(quit);
         for n in 0..9 {
