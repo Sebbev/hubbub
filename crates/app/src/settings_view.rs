@@ -4,6 +4,7 @@ use crate::{
     commands::{BUILT_IN, Who, valid_name},
     hub::{Hub, SignIn, human, parse_duration},
     keys::{SHORTCUTS, current, pretty},
+    system,
     ui::{self, Look},
     updates,
 };
@@ -857,7 +858,23 @@ impl Render for SettingsView {
                     .bg(p.surface)
                     .border_r_1()
                     .border_color(p.border)
-                    .children(nav),
+                    .flex()
+                    .flex_col()
+                    .children(nav)
+                    .child(div().flex_1())
+                    .child(
+                        ui::button("feedback", "Send feedback", Look::Plain, &p)
+                            .debug_selector(|| "feedback".into())
+                            .w_full()
+                            .on_click(|_, _, cx| {
+                                cx.open_url(&chat_core::feedback::link(&system::name()));
+                            }),
+                    )
+                    .child(
+                        div().pt(px(6.)).text_size(px(11.)).text_color(p.dim).child(
+                            "Opens a public page on GitHub. Nothing is sent until you press the button there.",
+                        ),
+                    ),
             )
             .child(
                 div()

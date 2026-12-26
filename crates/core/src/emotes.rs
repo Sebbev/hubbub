@@ -2,7 +2,10 @@
 
 use anyhow::{Context, Result};
 use serde_json::Value;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Provider {
@@ -61,12 +64,25 @@ impl Emote {
 #[derive(Clone, Debug, Default)]
 pub struct EmoteIndex {
     by_name: HashMap<Box<str>, Arc<Emote>>,
+    /// The names of those that one channel added.
+    own: HashSet<Box<str>>,
 }
 
 impl EmoteIndex {
     /// Later inserts win, so insert the provider with the lowest priority first.
     pub fn insert(&mut self, emote: Emote) {
         self.by_name.insert(emote.name.as_str().into(), Arc::new(emote));
+    }
+
+    /// Adds a channel's own emotes, which win over the shared ones.
+    pub fn with_own(mut self, channel: &Self) -> Self {
+        self.by_name.extend(channel.by_name.iter().map(|(name, e)| (name.clone(), e.clone())));
+        self.own.extend(channel.by_name.keys().cloned());
+        self
+    }
+
+    pub fn is_own(&self, name: &str) -> bool {
+        self.own.contains(name)
     }
 
     pub fn get(&self, word: &str) -> Option<Arc<Emote>> {

@@ -21,6 +21,7 @@ actions!(
         ShowQueue,
         ShowSettings,
         SelectMessage,
+        ShowEmotes,
         UndoModeration,
         Complete,
         Dismiss,
@@ -64,6 +65,7 @@ pub const SHORTCUTS: &[Shortcut] = shortcuts! {
     "mentions", "Mentions", "secondary-shift-m", ShowMentions;
     "mod_queue", "Mod queue", "secondary-shift-u", ShowQueue;
     "select_message", "Pick a message with the keyboard", "secondary-j", SelectMessage;
+    "emotes", "Pick an emote", "secondary-e", ShowEmotes;
     "undo_moderation", "Undo last timeout or ban", "secondary-alt-z", UndoModeration;
     "settings", "Settings", "secondary-,", ShowSettings;
 };

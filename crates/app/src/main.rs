@@ -12,12 +12,14 @@ mod live;
 mod my_stream;
 mod pane;
 mod panels;
+mod picker;
 mod player;
 mod previews;
 mod row;
 mod settings_view;
 mod stage;
 mod streaming;
+mod system;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -47,7 +49,7 @@ const ICONS: &[(&str, &[u8])] = icons!(
     "clapperboard" "bookmark" "heart" "star" "gift" "gem" "users" "sparkles" "megaphone"
     "plus" "x" "settings" "search" "at-sign" "shield" "columns-2" "external-link" "ellipsis"
     "reply" "copy" "user" "bell-off" "undo-2" "circle-x" "circle-alert" "trash" "tv" "rotate-cw"
-    "radio" "bell" "eye-off" "download"
+    "radio" "bell" "eye-off" "download" "smile"
     // The title bar asks for these by name, everywhere but on macOS.
     "window-minimize" "window-maximize" "window-restore" "window-close"
 );
@@ -229,6 +231,7 @@ fn menus(cx: &mut App) {
             MenuItem::action("Split Down", keys::SplitDown),
             MenuItem::action("Move to Its Own Window", keys::PopOut),
             MenuItem::action("Watch Stream", keys::WatchStream),
+            MenuItem::action("Pick an Emote", keys::ShowEmotes),
             MenuItem::separator(),
             MenuItem::action("Close Chat", keys::CloseChat),
         ]),

@@ -5,7 +5,8 @@ use crate::{
     commands::{BUILT_IN, Who, expand},
     complete::{Suggestion, suggest, suggest_commands},
     hub::{Channel, Hub, HubEvent, SignIn, human, parse_duration},
-    keys::Complete,
+    keys::{Complete, SHORTCUTS, current, pretty},
+    picker::{EmotePicker, PickerEvent},
     row::{Hit, Row, RowElement, RowEvents},
     ui::{self, Look},
 };
@@ -19,7 +20,7 @@ use chat_core::{
     settings::Animation,
 };
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Anchor, AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, FollowMode, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
     ListAlignment, ListState, MouseButton, ParentElement, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, anchored, deferred, div,
@@ -72,6 +73,7 @@ pub struct ChatPane {
     toast: Option<Toast>,
     toasts: u64,
     options: bool,
+    picker: Option<(Entity<EmotePicker>, Subscription)>,
     sent: Vec<String>,
     sent_ix: Option<usize>,
     /// In its own window, so splitting and popping out make no sense.
@@ -188,6 +190,7 @@ impl ChatPane {
             toast: None,
             toasts: 0,
             options: false,
+            picker: None,
             sent: Vec::new(),
             sent_ix: None,
             alone,
@@ -261,6 +264,7 @@ impl ChatPane {
             }
             ("target", _) => self.toggle_target(window, cx),
             ("menu", Some(row)) => self.menu = Some((gpui::point(px(200.), px(500.)), row)),
+            ("emotes", _) => self.toggle_picker(window, cx),
             ("complete", _) => {
                 self.input.update(cx, |input, cx| input.replace("hello :kek", window, cx));
             }
@@ -520,6 +524,48 @@ impl ChatPane {
         cx.notify();
     }
 
+    /// Opens the emote picker, or closes it.
+    pub fn toggle_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.take().is_some() {
+            self.focus(window, cx);
+        } else if self.hub.read(cx).account().is_none() {
+            self.show_toast("Sign in to chat".into(), true, false, cx);
+        } else {
+            self.target = None;
+            self.suggestions.clear();
+            let (hub, channel) = (self.hub.clone(), self.channel.clone());
+            let picker = cx.new(|cx| EmotePicker::new(hub, channel, window, cx));
+            let events = cx.subscribe_in(&picker, window, |this, _, event, window, cx| {
+                match event {
+                    PickerEvent::Picked { name, done } => {
+                        this.insert_emote(name, window, cx);
+                        if *done {
+                            this.picker = None;
+                        }
+                    }
+                    PickerEvent::Close => {
+                        this.picker = None;
+                        this.focus(window, cx);
+                    }
+                }
+                cx.notify();
+            });
+            self.picker = Some((picker, events));
+        }
+        cx.notify();
+    }
+
+    fn insert_emote(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| {
+            // Emotes only work with space around them.
+            let value = input.value();
+            let before = value.get(..input.cursor()).and_then(|text| text.chars().next_back());
+            let space = if before.is_some_and(|c| !c.is_whitespace()) { " " } else { "" };
+            input.replace(format!("{space}{name} "), window, cx);
+            input.focus(window, cx);
+        });
+    }
+
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.suggestions.is_empty() {
             return self.accept(self.suggestion, window, cx);
@@ -551,6 +597,7 @@ impl ChatPane {
             let command = Command::Send { channel: self.login.clone(), text, reply_to };
             self.hub.read(cx).command(command);
         }
+        self.picker = None;
         self.sent.push(typed);
         self.sent_ix = None;
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -772,6 +819,8 @@ impl ChatPane {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.suggestions.is_empty() {
             self.suggestions.clear();
+        } else if self.picker.take().is_some() {
+            // Only the picker closes.
         } else if self.reply_to.take().is_none() && self.card.take().is_none() {
             self.follow(cx);
         }
@@ -1136,62 +1185,83 @@ impl ChatPane {
                     }),
                 )
         });
-        bar.relative()
-            .key_context("Composer")
-            .on_action(cx.listener(|this, _: &Complete, window, cx| this.complete(window, cx)))
-            .capture_action(
-                cx.listener(|this, _: &MoveUp, window, cx| this.arrow(true, window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &MoveDown, window, cx| this.arrow(false, window, cx)),
-            )
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
-            .when(!self.suggestions.is_empty(), |d| {
-                d.child(
-                    div()
-                        .occlude()
-                        .absolute()
-                        .bottom_full()
-                        .left(px(8.))
-                        .right(px(8.))
-                        .p(px(4.))
-                        .bg(p.surface)
-                        .border_1()
-                        .border_color(p.border)
-                        .rounded(px(8.))
-                        .shadow_lg()
-                        .children(suggestions),
+        let input = Input::new(&self.input).small().when(length > 400, |input| {
+            let color = if length > 500 { p.danger } else { p.dim };
+            input.suffix(div().text_size(px(11.)).text_color(color).child(format!("{length}/500")))
+        });
+        let shortcut = SHORTCUTS.iter().find(|s| s.id == "emotes").expect("known shortcut");
+        let emotes_tip = format!("Emotes ({})", pretty(current(&hub.settings, shortcut)));
+        let bar =
+            bar.relative()
+                .key_context("Composer")
+                .on_action(cx.listener(|this, _: &Complete, window, cx| this.complete(window, cx)))
+                .capture_action(
+                    cx.listener(|this, _: &MoveUp, window, cx| this.arrow(true, window, cx)),
                 )
-            })
-            .children(self.reply_to.as_ref().map(|row| {
-                let message = row.message.borrow();
-                div()
-                    .flex()
-                    .items_center()
-                    .pb(px(5.))
-                    .text_size(px(12.))
-                    .text_color(p.dim)
-                    .child(
+                .capture_action(
+                    cx.listener(|this, _: &MoveDown, window, cx| this.arrow(false, window, cx)),
+                )
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
+                .when(!self.suggestions.is_empty(), |d| {
+                    d.child(
                         div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .child(format!("Replying to {}: {}", message.user.name, message.text)),
+                            .occlude()
+                            .absolute()
+                            .bottom_full()
+                            .left(px(8.))
+                            .right(px(8.))
+                            .p(px(4.))
+                            .bg(p.surface)
+                            .border_1()
+                            .border_color(p.border)
+                            .rounded(px(8.))
+                            .shadow_lg()
+                            .children(suggestions),
                     )
-                    .child(ui::icon_button("no-reply", "x", "Don't reply", &p).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.reply_to = None;
-                            cx.notify();
-                        }),
-                    ))
-            }))
-            .child(Input::new(&self.input).small().when(length > 400, |input| {
-                let color = if length > 500 { p.danger } else { p.dim };
-                input.suffix(
-                    div().text_size(px(11.)).text_color(color).child(format!("{length}/500")),
-                )
-            }))
-            .into_any_element()
+                })
+                .children(self.reply_to.as_ref().map(|row| {
+                    let message = row.message.borrow();
+                    div()
+                        .flex()
+                        .items_center()
+                        .pb(px(5.))
+                        .text_size(px(12.))
+                        .text_color(p.dim)
+                        .child(
+                            div().flex_1().min_w(px(0.)).truncate().child(format!(
+                                "Replying to {}: {}",
+                                message.user.name, message.text
+                            )),
+                        )
+                        .child(ui::icon_button("no-reply", "x", "Don't reply", &p).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.reply_to = None;
+                                cx.notify();
+                            }),
+                        ))
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(div().flex_1().min_w(px(0.)).child(input))
+                        .child(
+                            ui::icon_button("emotes", "smile", emotes_tip, &p)
+                                .debug_selector(|| "emotes".into())
+                                .when(self.picker.is_some(), |d| d.bg(p.raised))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_picker(window, cx)
+                                })),
+                        ),
+                );
+        // Beside the bar, whose keys are for writing.
+        let picker = self.picker.as_ref().map(|(picker, _)| {
+            let corner = div().absolute().bottom_full().right(px(8.)).size(px(0.));
+            let edge = anchored().anchor(Anchor::BottomRight).snap_to_window_with_margin(px(8.));
+            corner.child(deferred(edge.child(div().pb(px(4.)).child(picker.clone()))))
+        });
+        div().flex_none().relative().children(picker).child(bar).into_any_element()
     }
 
     fn floating(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1308,7 +1378,7 @@ fn pickable(row: &Rc<Row>) -> bool {
 }
 
 /// A still emote for the suggestion list.
-fn emote_preview(
+pub fn emote_preview(
     emote: std::sync::Arc<chat_core::Emote>,
     images: Rc<std::cell::RefCell<crate::images::ImageStore>>,
 ) -> impl IntoElement {

@@ -8,6 +8,7 @@ pub mod cache;
 pub mod emotes;
 pub mod engine;
 pub mod eventsub;
+pub mod feedback;
 pub mod helix;
 pub mod images;
 pub mod irc;

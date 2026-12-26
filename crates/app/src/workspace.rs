@@ -1203,6 +1203,11 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ShowSettings, window, cx| this.show_settings(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ShowEmotes, window, cx| {
+                if let Some(pane) = this.focused_pane().cloned() {
+                    pane.update(cx, |pane, cx| pane.toggle_picker(window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &SelectMessage, window, cx| {
                 if let Some(pane) = this.focused_pane().cloned() {
                     pane.update(cx, |pane, cx| pane.toggle_target(window, cx));

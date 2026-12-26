@@ -1546,3 +1546,72 @@ fn updates_wait_for_a_click(cx: &mut TestAppContext) {
     app.event(Event::UpdateChecked(Ok(None)));
     assert!(!there(&mut app, "update"));
 }
+
+#[gpui::test]
+fn emotes_can_be_picked(cx: &mut TestAppContext) {
+    use chat_core::{Emote, EmoteIndex, Provider};
+    let mut app = start("picker", &[&["ann"]], cx);
+    app.sign_in();
+    let mut index = EmoteIndex::default();
+    for name in ["Clap", "catJAM", "KEKW"] {
+        index.insert(Emote::new(Provider::Bttv, name, name, name, name));
+    }
+    app.event(Event::Emotes { channel: "ann".into(), index: std::sync::Arc::new(index) });
+    let there = |app: &mut App, what: &'static str| {
+        app.draw();
+        app.cx.debug_bounds(what).is_some()
+    };
+    let click = |app: &mut App, what: &'static str| {
+        app.draw();
+        let at = app.cx.debug_bounds(what).unwrap_or_else(|| panic!("no {what}")).center();
+        app.cx.simulate_click(at, Modifiers::default());
+    };
+    let written = |app: &mut App| {
+        let pane = app.pane();
+        pane.read_with(app.cx, |pane, cx| pane.input.read(cx).value().to_string())
+    };
+
+    // Found by name, from the keyboard only.
+    app.cx.simulate_input("hi");
+    app.cx.simulate_keystrokes(&format!("{MAIN}-e"));
+    assert!(there(&mut app, "emote-8"));
+    app.cx.simulate_input("kek");
+    app.cx.simulate_keystrokes("enter");
+    assert_eq!(written(&mut app), "hi KEKW ");
+    assert!(!there(&mut app, "emote-8"));
+
+    // Several with the mouse. The first line is what was used recently.
+    click(&mut app, "emotes");
+    click(&mut app, "emote-8");
+    click(&mut app, "emote-24");
+    assert_eq!(written(&mut app), "hi KEKW KEKW catJAM ");
+    app.hub.read_with(app.cx, |h, _| assert_eq!(h.settings.recent_emotes, ["catJAM", "KEKW"]));
+    app.cx.simulate_keystrokes("escape");
+    assert!(!there(&mut app, "emote-8"));
+    assert_eq!(written(&mut app), "hi KEKW KEKW catJAM ", "only the picker closes");
+
+    app.cx.simulate_keystrokes(&format!("{MAIN}-e"));
+    app.cx.simulate_keystrokes("escape");
+    app.cx.simulate_input("!");
+    assert_eq!(written(&mut app), "hi KEKW KEKW catJAM !", "back to writing");
+    click(&mut app, "emotes");
+    click(&mut app, "emote-8");
+    app.cx.simulate_keystrokes("enter");
+    let sent = app.sent.borrow_mut().drain(..).find_map(|c| match c {
+        Command::Send { text, .. } => Some(text),
+        _ => None,
+    });
+    assert_eq!(sent.as_deref(), Some("hi KEKW KEKW catJAM ! catJAM"));
+    assert!(!there(&mut app, "emote-8"), "sending closes it");
+}
+
+#[gpui::test]
+fn feedback_opens_a_page(cx: &mut TestAppContext) {
+    let mut app = start("feedback", &[&["ann"]], cx);
+    app.cx.simulate_keystrokes(&format!("{MAIN}-,"));
+    app.draw();
+    let at = app.cx.debug_bounds("feedback").expect("always there").center();
+    app.cx.simulate_click(at, Modifiers::default());
+    let url = app.cx.opened_url().expect("a page");
+    assert!(url.starts_with("https://github.com/Sebbev/hubbub/issues/new?body="));
+}

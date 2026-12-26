@@ -8,6 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Two lines in the picker.
+const RECENT_EMOTES: usize = 16;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -26,6 +29,8 @@ pub struct Settings {
     pub player: Player,
     /// Action name to key, e.g. `next_tab = "cmd-}"`. Overrides the defaults.
     pub shortcuts: BTreeMap<String, String>,
+    /// The last ones chosen in the emote picker, newest first.
+    pub recent_emotes: Vec<String>,
     pub channels: BTreeMap<String, ChannelSettings>,
     pub workspace: Workspace,
     /// Named layouts the user can switch between.
@@ -47,6 +52,7 @@ impl Default for Settings {
             performance: Performance::default(),
             player: Player::default(),
             shortcuts: BTreeMap::new(),
+            recent_emotes: Vec::new(),
             channels: BTreeMap::new(),
             workspace: Workspace::default(),
             layouts: BTreeMap::new(),
@@ -268,6 +274,12 @@ impl Settings {
             self.workspace.active.min(self.workspace.tabs.len().saturating_sub(1));
     }
 
+    pub fn used_emote(&mut self, name: &str) {
+        self.recent_emotes.retain(|n| n != name);
+        self.recent_emotes.insert(0, name.into());
+        self.recent_emotes.truncate(RECENT_EMOTES);
+    }
+
     pub fn channel(&self, login: &str) -> ChannelSettings {
         self.channels.get(login).cloned().unwrap_or_default()
     }
@@ -362,6 +374,9 @@ mod tests {
             .workspace
             .tabs
             .push(Tab { columns: vec![vec!["a".into(), "b".into()], vec!["c".into()]] });
+        (0..20).for_each(|n| settings.used_emote(&format!("e{}", n % 18)));
+        assert_eq!(settings.recent_emotes.len(), 16);
+        assert_eq!(settings.recent_emotes[..3], ["e1", "e0", "e17"]);
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), settings);
         assert_eq!(settings.workspace.channels().len(), 3);

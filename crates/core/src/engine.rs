@@ -700,8 +700,7 @@ impl State {
 
     fn publish_emotes(&self, channel: String) {
         let Some(state) = self.channels.get(&channel) else { return };
-        let mut index = (*self.global).clone();
-        state.emotes.iter().for_each(|e| index.insert((**e).clone()));
+        let index = (*self.global).clone().with_own(&state.emotes);
         self.emit(Event::Emotes { channel, index: Arc::new(index) });
     }
 
