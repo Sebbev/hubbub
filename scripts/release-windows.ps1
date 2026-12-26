@@ -22,6 +22,11 @@ if ($LASTEXITCODE) { throw 'The installer could not be signed' }
 minisign -V -m $installer -x "$installer.minisig" -p $key
 if ($LASTEXITCODE) { throw "The signature doesn't fit $key" }
 
-Write-Host "Put both files in a GitHub release with the tag v${version}:"
+# The same file under a name that never changes, so the website can always link to
+# the newest: releases/latest/download/HubbubSetup.exe
+Copy-Item $installer target\HubbubSetup.exe
+
+Write-Host "Put these files in a GitHub release with the tag v${version}:"
 Write-Host "  $installer"
 Write-Host "  $installer.minisig"
+Write-Host "  target\HubbubSetup.exe"
