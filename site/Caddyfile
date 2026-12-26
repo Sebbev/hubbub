@@ -1,0 +1,25 @@
+# Dokploy's own proxy handles the address and HTTPS.
+:80 {
+	root /srv
+	encode zstd gzip
+
+	# These files get a new name whenever they change.
+	@hashed path /_app/immutable/*
+	header @hashed Cache-Control "public, max-age=31536000, immutable"
+	@rest not path /_app/immutable/*
+	header @rest Cache-Control "no-cache"
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	file_server
+
+	handle_errors 404 {
+		rewrite /404.html
+		header Cache-Control "no-cache"
+		file_server
+	}
+}
