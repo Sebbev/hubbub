@@ -1,6 +1,6 @@
 <script lang="ts">
 	import logo from '#lib/assets/favicon.svg';
-	import { downloads, pages } from '#lib/site.js';
+	import { code, downloads, pages } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
 	const out = downloads.windows || downloads.mac || downloads.linux;
@@ -50,7 +50,11 @@
 				<a href={path}>{name}</a>
 			{/each}
 		</nav>
-		<p class="small">Twitch is a trademark of Twitch Interactive, Inc.</p>
+		<p class="small">
+			Hubbub is open source.
+			<a href={code} onclick={() => track('github', { from: 'bottom' })}>See the code on GitHub</a>.
+			Twitch is a trademark of Twitch Interactive, Inc.
+		</p>
 	</footer>
 </div>
 

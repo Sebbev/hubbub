@@ -1,5 +1,6 @@
 <script lang="ts">
 	import logo from '#lib/assets/favicon.svg';
+	import { code } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 </script>
 
@@ -9,6 +10,7 @@
 		<a href="/#moderating">Moderating</a>
 		<a href="/#questions">Questions</a>
 		<a href="#get" onclick={() => track('get-it')}>Get it</a>
+		<a href={code} onclick={() => track('github', { from: 'top' })}>GitHub</a>
 	</nav>
 </header>
 
@@ -38,12 +40,14 @@
 
 	nav {
 		display: flex;
-		gap: 1.5rem;
+		flex-wrap: wrap;
+		gap: 0 1.5rem;
 	}
 
 	nav a {
 		padding-block: 0.4rem;
 		text-decoration: none;
+		white-space: nowrap;
 	}
 
 	nav a:hover {
@@ -52,7 +56,7 @@
 
 	@media (max-width: 36rem) {
 		nav {
-			gap: 1.1rem;
+			column-gap: 1rem;
 		}
 	}
 </style>

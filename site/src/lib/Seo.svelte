@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { downloads, listed, origin } from '#lib/site.js';
+	import { code, downloads, listed, origin } from '#lib/site.js';
 
 	type Props = { title: string; description: string; app?: boolean };
 	let { title, description, app = false }: Props = $props();
@@ -19,6 +19,7 @@
 				operatingSystem: 'Windows, macOS',
 				url,
 				image: `${origin}/og.png`,
+				sameAs: code,
 				...(downloads.windows && { downloadUrl: downloads.windows })
 			}
 		]

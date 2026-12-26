@@ -47,7 +47,8 @@
 	</p>
 	<p>If your browser sends "Do Not Track", your visit isn't counted.</p>
 	<p>
-		We also count when someone presses "Get it" or a download, and when they try the example chat:
-		its speed, its theme and that a message was sent. What you write there never leaves the page.
+		We also count when someone presses "Get it", a download or a link to GitHub, and when they try
+		the example chat: its speed, its theme and that a message was sent. What you write there never
+		leaves the page.
 	</p>
 </Article>

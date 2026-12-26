@@ -6,6 +6,9 @@ export const origin = __ORIGIN__ || home;
 /** Search engines may only list the real site, not a copy at a test address. */
 export const listed = origin === home;
 
+/** Where the code is. */
+export const code = 'https://github.com/Sebbev/hubbub';
+
 /** Put the address of each installer here once it is published. */
 export const downloads: {
 	windows: string | null;
