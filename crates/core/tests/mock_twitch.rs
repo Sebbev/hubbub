@@ -14,7 +14,9 @@ use chat_core::{
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     collections::BTreeSet,
+    panic::Location,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -218,19 +220,23 @@ where
 }
 type WsServer = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
-async fn until<T>(
+/// Waits for an event, skipping others. Says which wait it was when none comes.
+#[track_caller]
+fn until<T>(
     rx: &mut UnboundedReceiver<Event>,
     mut pick: impl FnMut(Event) -> Option<T>,
-) -> T {
-    timeout(Duration::from_secs(10), async {
-        loop {
-            if let Some(found) = pick(rx.recv().await.expect("engine stopped")) {
-                return found;
+) -> impl Future<Output = T> {
+    let place = Location::caller();
+    async move {
+        let found = timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(found) = pick(rx.recv().await.expect("engine stopped")) {
+                    return found;
+                }
             }
-        }
-    })
-    .await
-    .expect("expected event never came")
+        });
+        found.await.unwrap_or_else(|_| panic!("the event awaited at {place} never came"))
+    }
 }
 
 fn temp(name: &str) -> std::path::PathBuf {
@@ -471,31 +477,46 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         assert_eq!(held.unwrap().reason, "aggression, level 2");
         assert_eq!(request.unwrap().channel.login, "ann");
 
+        // The channel's own badge replaces Twitch's, whichever answer comes first. It can
+        // also come before, between or after the messages.
+        let badge = Badge("subscriber/12".into());
+        let own_badge = Cell::new(false);
+        let look = |e: &Event| {
+            if let Event::Badges { channel, index } = e
+                && channel == "ann"
+            {
+                own_badge.set(index.get(&badge).is_some_and(|art| art.title == "Frog Club"));
+            }
+        };
         engine.send(Command::SetChannels(BTreeSet::from(["ann".into()])));
-        let messages = until(&mut rx, |e| match e {
-            Event::Messages { messages, .. } => Some(messages),
-            _ => None,
+        let messages = until(&mut rx, |e| {
+            look(&e);
+            match e {
+                Event::Messages { messages, .. } => Some(messages),
+                _ => None,
+            }
         })
         .await;
         assert_eq!(messages.len(), 2, "messages arrive before the deletion that follows them");
         assert!(messages[0].highlight && !messages[1].highlight);
         until(&mut rx, |e| {
+            look(&e);
             matches!(e, Event::MessageDeleted { message_id, .. } if message_id == "m2")
                 .then_some(())
         })
         .await;
-        until(&mut rx, |e| matches!(e, Event::UserCleared { seconds: Some(60), .. }).then_some(()))
-            .await;
-
-        // The channel's own badge replaces Twitch's, whichever answer comes first.
-        let badge = Badge("subscriber/12".into());
-        until(&mut rx, |e| match e {
-            Event::Badges { channel, index } if channel == "ann" => {
-                (index.get(&badge)?.title == "Frog Club").then_some(())
-            }
-            _ => None,
+        until(&mut rx, |e| {
+            look(&e);
+            matches!(e, Event::UserCleared { seconds: Some(60), .. }).then_some(())
         })
         .await;
+        if !own_badge.get() {
+            until(&mut rx, |e| {
+                look(&e);
+                own_badge.get().then_some(())
+            })
+            .await;
+        }
 
         // The mock hangs up; the engine must come back and say there is a gap.
         until(&mut rx, |e| matches!(e, Event::Connection { connected: false }).then_some(())).await;
