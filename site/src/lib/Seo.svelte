@@ -8,14 +8,20 @@
 	const url = $derived(origin + page.url.pathname);
 	const facts = $derived({
 		'@context': 'https://schema.org',
-		'@type': 'SoftwareApplication',
-		name: 'Hubbub',
-		description,
-		applicationCategory: 'CommunicationApplication',
-		operatingSystem: 'Windows, macOS',
-		url,
-		image: `${origin}/og.png`,
-		...(downloads.windows && { downloadUrl: downloads.windows })
+		'@graph': [
+			// Search engines take the name they show for the site from here.
+			{ '@type': 'WebSite', name: 'Hubbub', url },
+			{
+				'@type': 'SoftwareApplication',
+				name: 'Hubbub',
+				description,
+				applicationCategory: 'CommunicationApplication',
+				operatingSystem: 'Windows, macOS',
+				url,
+				image: `${origin}/og.png`,
+				...(downloads.windows && { downloadUrl: downloads.windows })
+			}
+		]
 	});
 	// "<" could otherwise end the script early.
 	const json = $derived(JSON.stringify(facts).replaceAll('<', '\\u003c'));

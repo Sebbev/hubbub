@@ -50,7 +50,7 @@
 
 <Seo
 	title="Hubbub: a Twitch chat app for Windows and Mac"
-	description="Keep many Twitch chats open side by side, catch every mention and moderate from the keyboard. Hubbub is a fast desktop chat app for Windows and Mac, with 7TV, BTTV and FFZ emotes."
+	description="Keep many Twitch chats open side by side, catch every mention and moderate from the keyboard. A fast chat app for Windows and Mac, with 7TV, BTTV and FFZ."
 	app
 />
 
