@@ -14,13 +14,18 @@ use chat_core::{
     helix::{ModAction, Person},
     logs::{self, LogEntry, Query, UserStats},
     message::{Token, User, tokenize},
+    notes::MAX_NOTE,
 };
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, RenderImage, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, RenderImage, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::tooltip::Tooltip;
+use gpui_component::{
+    Sizable,
+    input::{Escape, Input, InputEvent, InputState},
+    tooltip::Tooltip,
+};
 use std::{sync::Arc, time::Duration};
 
 /// How many messages are listed.
@@ -58,6 +63,8 @@ pub struct UserCard {
     in_chat: (usize, usize),
     reloading: bool,
     confirm_ban: bool,
+    /// While the note is being written.
+    noting: Option<(Entity<InputState>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -86,6 +93,9 @@ impl UserCard {
         let subscriptions = vec![
             cx.observe(&channel, |this, _, cx| this.chat_changed(cx)),
             cx.subscribe(&hub, |this, _, event, cx| {
+                if matches!(event, HubEvent::Noted(id) if *id == this.user.id) {
+                    cx.notify();
+                }
                 let HubEvent::Person { login, channel, person, picture } = event else { return };
                 if *login != this.user.login || *channel != this.channel.read(cx).login {
                     return;
@@ -101,6 +111,7 @@ impl UserCard {
                 cx.notify();
             }),
             cx.on_release(|this, cx| {
+                this.save_note(cx);
                 this.picture.take().into_iter().for_each(|image| cx.drop_image(image, None));
             }),
         ];
@@ -120,6 +131,7 @@ impl UserCard {
             in_chat: (0, 0),
             reloading: false,
             confirm_ban: false,
+            noting: None,
             _subscriptions: subscriptions,
         };
         this.read_logs(Duration::ZERO, cx);
@@ -250,6 +262,82 @@ impl UserCard {
         self.confirm_ban = false;
         self.read_logs(LOGGED, cx);
         cx.notify();
+    }
+
+    fn write_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let note = Hub::global(cx).read(cx).note(&self.user.id).unwrap_or_default().to_owned();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Only you can see this")
+                .validate(|text, _| text.chars().count() <= MAX_NOTE)
+                .default_value(note)
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                this.save_note(cx);
+                this.focus_chat(window, cx);
+            }
+            InputEvent::Blur => this.save_note(cx),
+            _ => {}
+        });
+        self.noting = Some((input, events));
+        cx.notify();
+    }
+
+    /// Also when the popup goes away, so that nothing written is lost.
+    fn save_note(&mut self, cx: &mut App) {
+        let Some((input, _)) = self.noting.take() else { return };
+        let text = input.read(cx).value();
+        Hub::global(cx).update(cx, |hub, cx| hub.set_note(&self.user, &text, cx));
+    }
+
+    fn focus_chat(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane.update(cx, |pane, cx| pane.focus(window, cx)).ok();
+        cx.notify();
+    }
+
+    /// The user's own note about them, for nobody else.
+    fn note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = ui::palette(cx);
+        let hub = Hub::global(cx).read(cx);
+        // Not even that there is one is for viewers to see.
+        if hub.streaming() || self.user.id.is_empty() {
+            return None;
+        }
+        let note = hub.note(&self.user.id)?.to_owned();
+        if let Some((input, _)) = &self.noting {
+            let line = div()
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    this.noting = None;
+                    this.focus_chat(window, cx);
+                    cx.stop_propagation();
+                }))
+                .child(Input::new(input).small());
+            return Some(line.into_any_element());
+        }
+        let empty = note.is_empty();
+        let line = div()
+            .id("card-note")
+            .debug_selector(|| "card-note".into())
+            .flex()
+            .gap(px(8.))
+            .px(px(8.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_size(px(12.5))
+            .when(!empty, |d| d.bg(p.raised))
+            .when(empty, |d| d.text_color(p.dim))
+            .hover(|s| s.bg(p.raised))
+            .child(ui::icon("sticky-note", p.dim))
+            .child(div().flex_1().min_w(px(0.)).child(if empty {
+                "Add a private note".to_owned()
+            } else {
+                note
+            }))
+            .on_click(cx.listener(|this, _, window, cx| this.write_note(window, cx)));
+        Some(line.into_any_element())
     }
 
     /// To time them out, and to ban them.
@@ -591,6 +679,7 @@ impl Render for UserCard {
                 let line = div().flex().justify_between().child(self.contact(cx)).children(bans);
                 d.child(line).children(timeouts)
             })
+            .children(if me { None } else { self.note(cx) })
             .child(body)
     }
 }

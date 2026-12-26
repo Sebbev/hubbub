@@ -1679,6 +1679,34 @@ fn a_user_card_keeps_up_and_helps_to_write(cx: &mut TestAppContext) {
     click(&mut app, "card-whisper");
     assert_eq!(app.typed(), "/w bob hey @bob ");
 
+    // A note is saved by Enter and by closing, and not by Escape.
+    let saved = |app: &mut App| {
+        app.cx.run_until_parked();
+        let text = fs::read_to_string(Paths::under(&app.home).notes).unwrap_or_default();
+        text.lines().find_map(|l| l.strip_prefix("text = ")).unwrap_or_default().to_owned()
+    };
+    click(&mut app, "card-note");
+    app.cx.simulate_input("plays bass");
+    app.keys("enter");
+    assert_eq!(saved(&mut app), "\"plays bass\"");
+    app.cx.simulate_input("x");
+    assert_eq!(app.typed(), "/w bob hey @bob x", "back to the chat");
+    click(&mut app, "card-note");
+    app.cx.simulate_input(" badly");
+    app.keys("escape");
+    assert!(there(&mut app, "card-note"), "the popup stays");
+    assert_eq!(saved(&mut app), "\"plays bass\"");
+    click(&mut app, "card-note");
+    app.keys("end");
+    app.cx.simulate_input(" well");
+    drop(card);
+    open(&mut app, "eve");
+    app.draw();
+    assert_eq!(saved(&mut app), "\"plays bass well\"");
+    app.hub.update(app.cx, |hub, cx| hub.change(cx, |s| s.streamer_mode = StreamerMode::On));
+    assert!(!there(&mut app, "card-note"), "viewers would see it");
+    app.hub.update(app.cx, |hub, cx| hub.change(cx, |s| s.streamer_mode = StreamerMode::Off));
+
     open(&mut app, "ann");
     assert!(there(&mut app, "card-mention"));
     assert!(!there(&mut app, "card-mod"), "nobody can ban the streamer");

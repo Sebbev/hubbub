@@ -317,6 +317,7 @@ pub struct Paths {
     pub settings: PathBuf,
     pub themes: PathBuf,
     pub logs: PathBuf,
+    pub notes: PathBuf,
     pub images: PathBuf,
     /// Emptied before each download.
     pub updates: PathBuf,
@@ -338,6 +339,7 @@ impl Paths {
             settings: config.join("settings.toml"),
             themes: config.join("themes"),
             logs: data.join("logs.sqlite"),
+            notes: data.join("notes.toml"),
             images: cache.join("images"),
             updates: cache.join("updates"),
             player: data.join("player/player.json"),
@@ -349,6 +351,7 @@ impl Paths {
             settings: home.join("settings.toml"),
             themes: home.join("themes"),
             logs: home.join("logs.sqlite"),
+            notes: home.join("notes.toml"),
             images: home.join("images"),
             updates: home.join("updates"),
             player: home.join("player/player.json"),

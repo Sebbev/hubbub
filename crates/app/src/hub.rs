@@ -19,6 +19,7 @@ use chat_core::{
     helix::{Channel as TwitchChannel, LiveList, ModAction, Person, Stream, UnbanRequest},
     mentions::{Hidden, in_quiet_hours},
     message::{Kind, User},
+    notes::Notes,
     settings::{Appearance, Paths, StreamerMode, Workspace},
 };
 use gpui::{
@@ -159,6 +160,8 @@ pub enum HubEvent {
         person: Person,
         picture: Option<Arc<RenderImage>>,
     },
+    /// The note about the user with this ID changed.
+    Noted(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -187,6 +190,8 @@ pub const WHISPER_TAG: &str = "whisper:";
 pub struct Hub {
     pub settings: Settings,
     pub paths: Paths,
+    /// What the user wrote about people. `None` when the file could not be read.
+    notes: Option<Notes>,
     send: Rc<dyn Fn(Command)>,
     pub channels: BTreeMap<String, Entity<Channel>>,
     pub sign_in: SignIn,
@@ -261,6 +266,9 @@ impl Hub {
         let (themes, bad) = theme::all(&paths.themes);
         problems.extend(bad);
         problems.extend(keys::apply(None, &settings, cx));
+        let notes = Notes::load(&paths.notes)
+            .inspect_err(|error| problems.push(format!("{error:#}. They are left as they are.")))
+            .ok();
         let hub = cx.new(|cx| {
             let mut hub = Self {
                 images: Rc::new(
@@ -272,6 +280,7 @@ impl Hub {
                 settings,
                 player: Player::new(paths.player.clone()),
                 paths,
+                notes,
                 send,
                 channels: BTreeMap::new(),
                 sign_in: SignIn::Out,
@@ -338,6 +347,22 @@ impl Hub {
         self.sign_in = SignIn::Out;
         self.approval_done(cx);
         cx.notify();
+    }
+
+    // Notes
+
+    /// What the user wrote about someone. `None` if notes don't work at all.
+    pub fn note(&self, user_id: &str) -> Option<&str> {
+        self.notes.as_ref().map(|notes| notes.get(user_id).unwrap_or_default())
+    }
+
+    pub fn set_note(&mut self, user: &User, text: &str, cx: &mut Context<Self>) {
+        let Some(notes) = &mut self.notes else { return };
+        if let Err(error) = notes.set(user, text) {
+            self.problems.push(format!("The note could not be saved: {error:#}"));
+            cx.notify();
+        }
+        cx.emit(HubEvent::Noted(user.id.clone()));
     }
 
     // Settings
