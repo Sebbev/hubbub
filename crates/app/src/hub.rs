@@ -927,6 +927,7 @@ impl Hub {
             ModEvent::Problem(text) => self.queue_problem = Some(text),
             ModEvent::Activity(activity) => self.new_activity(activity),
             ModEvent::RaidSent { to, viewers } => self.raid_sent(&to, viewers),
+            ModEvent::Vote(vote) => self.own.new_vote(vote),
             ModEvent::AdBreak { seconds } => self.ad_break(seconds),
             ModEvent::Feed(state) => self.feed_works(state),
             // Comes as an event of its own.

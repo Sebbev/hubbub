@@ -7,6 +7,7 @@ use crate::{
     panels::ShowUser,
     row::{clock, local},
     ui::{self, Look},
+    votes::VotePanel,
 };
 use chat_core::{
     Command, Event,
@@ -14,11 +15,12 @@ use chat_core::{
     auth::Tools,
     engine::parse_channel,
     helix::{Ads, Category, ChatMode, LiveList, ModAction, Modes, MyStream, ShowAction, Shown},
+    vote::{Ending, Vote, VoteKind},
 };
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, div, prelude::FluentBuilder, px,
+    Window, div, prelude::FluentBuilder, px, relative,
 };
 use gpui_component::{
     Sizable,
@@ -35,6 +37,10 @@ const PAUSE: Duration = Duration::from_millis(250);
 const RAID_WAIT: Duration = Duration::from_secs(90);
 const AD_LENGTHS: [u32; 5] = [30, 60, 90, 120, 180];
 
+const MISSING_SHOW: &str =
+    "Ads, raids, shoutouts, polls and predictions need a few more permissions.";
+const MISSING_VOTES: &str = "Polls and predictions need a few more permissions.";
+
 /// What is known about the user's own channel.
 #[derive(Default)]
 pub struct Own {
@@ -50,6 +56,10 @@ pub struct Own {
     pub raid: Option<(String, Instant)>,
     /// Until when viewers see ads.
     ads_until: Option<Instant>,
+    /// At most one poll and one prediction.
+    pub votes: Vec<Vote>,
+    /// Waiting for Twitch to start one.
+    pub starting: bool,
     categories: (String, Vec<Category>),
     /// Newest first.
     pub feed: Vec<Activity>,
@@ -114,7 +124,10 @@ impl Hub {
         }
         let own = &mut self.own;
         match event {
-            Event::MyStream(Ok(stream)) => {
+            Event::MyStream(Ok(mut stream)) => {
+                for vote in stream.votes.iter_mut().flat_map(std::mem::take) {
+                    own.new_vote(vote);
+                }
                 own.stream = Some(stream);
                 own.problem = None;
             }
@@ -164,7 +177,13 @@ impl Hub {
         let Some(me) = self.account().map(|a| a.login.clone()) else { return };
         let failed = result.is_err();
         // The countdown in the panel says it already.
-        let counts = matches!(action, ShowAction::Raid(_));
+        let counts = matches!(action, ShowAction::Raid(_) | ShowAction::StartVote(_));
+        if matches!(action, ShowAction::StartVote(_)) {
+            self.own.starting = false;
+        }
+        if let Ok(Shown { vote: Some(vote), .. }) = &result {
+            self.own.new_vote(vote.clone());
+        }
         let text = match result {
             Ok(shown) => match action {
                 ShowAction::Ad(_) => {
@@ -189,6 +208,16 @@ impl Hub {
                     "Raid canceled.".into()
                 }
                 ShowAction::Shoutout(_) => format!("Shoutout given to {}.", shown.name),
+                ShowAction::StartVote(new) => match new.kind {
+                    VoteKind::Poll => "Poll started.".into(),
+                    VoteKind::Prediction => "Prediction started.".into(),
+                },
+                ShowAction::EndVote { how, .. } => match how {
+                    Ending::EndPoll => "Poll ended.".into(),
+                    Ending::Lock => "Prediction locked.".into(),
+                    Ending::Won(_) => "Points paid out.".into(),
+                    Ending::Cancel => "Prediction canceled. Everyone got their points back.".into(),
+                },
             },
             Err(error) => {
                 let what = match action {
@@ -197,6 +226,8 @@ impl Hub {
                     ShowAction::Raid(_) => "No raid",
                     ShowAction::CancelRaid => "Raid not canceled",
                     ShowAction::Shoutout(_) => "No shoutout",
+                    ShowAction::StartVote(_) => "Not started",
+                    ShowAction::EndVote { .. } => "Not changed",
                 };
                 format!("{what}: {error:#}")
             }
@@ -246,6 +277,7 @@ pub struct StreamPanel {
     /// Which of the two asks for more right now.
     asking: Option<Ask>,
     raid: Entity<InputState>,
+    votes: Entity<VotePanel>,
     /// Redraws every second while something counts down.
     _ticking: Task<()>,
     _subscriptions: [Subscription; 5],
@@ -323,6 +355,7 @@ impl StreamPanel {
             looking: Task::ready(()),
             asking: None,
             raid,
+            votes: cx.new(|cx| VotePanel::new(window, cx)),
             _ticking,
             _subscriptions,
         };
@@ -552,7 +585,11 @@ impl StreamPanel {
                 )
             })
             .child(self.modes(stream.modes, cx))
-            .when(stream.on_air.is_some(), |d| d.child(self.show(stream.ads, cx)))
+            .when(stream.on_air.is_some() && self.missing(cx) != Some(MISSING_SHOW), |d| {
+                d.child(self.show(stream.ads, cx))
+            })
+            .child(self.votes.clone())
+            .children(self.missing(cx).map(|what| self.sign_in_again(what, cx)))
     }
 
     fn act(&mut self, action: ShowAction, cx: &mut Context<Self>) {
@@ -573,28 +610,42 @@ impl StreamPanel {
         cx.notify();
     }
 
+    /// What came after this account last signed in.
+    fn missing(&self, cx: &App) -> Option<&'static str> {
+        let account = self.hub.read(cx).account()?;
+        match (account.can_run_show(), account.can_hold_votes()) {
+            (true, true) => None,
+            (true, false) => Some(MISSING_VOTES),
+            (false, _) => Some(MISSING_SHOW),
+        }
+    }
+
+    fn sign_in_again(&self, what: &'static str, cx: &App) -> impl IntoElement + use<> {
+        let p = ui::palette(cx);
+        let tools = self.hub.read(cx).account().map(|a| a.tools()).unwrap_or_default();
+        let hub = self.hub.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(div().text_size(px(12.)).text_color(p.dim).child(what))
+            .child(
+                div().flex().child(
+                    ui::button("show-tools", "Sign in again", Look::Plain, &p)
+                        .debug_selector(|| "show-tools".into())
+                        .on_click(move |_, _, cx| {
+                            hub.update(cx, |hub, cx| hub.start_sign_in(tools, cx));
+                        }),
+                ),
+            )
+    }
+
     /// Ads and raids, which take a second click before anything happens.
     fn show(&self, ads: Option<Ads>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = ui::palette(cx);
         let hub = self.hub.read(cx);
         let small = |text: String| div().text_size(px(12.)).text_color(p.dim).child(text);
-        let allowed = hub.account().is_some_and(|a| a.can_run_show());
         let whole = div().flex().flex_col().gap(px(6.));
-        if !allowed {
-            let tools = hub.account().map(|a| a.tools()).unwrap_or_default();
-            let hub = self.hub.clone();
-            return whole
-                .child(small("Ads, raids and shoutouts need a few more permissions.".into()))
-                .child(
-                    div().flex().child(
-                        ui::button("show-tools", "Sign in again", Look::Plain, &p)
-                            .debug_selector(|| "show-tools".into())
-                            .on_click(move |_, _, cx| {
-                                hub.update(cx, |hub, cx| hub.start_sign_in(tools, cx));
-                            }),
-                    ),
-                );
-        }
         let clock = |seconds: u64| format!("{}:{:02}", seconds / 60, seconds % 60);
         if let (Some(left), Some((to, _))) = (hub.own.raid_left(), &hub.own.raid) {
             return whole.child(
@@ -874,18 +925,25 @@ impl Render for StreamPanel {
             .flex()
             .flex_col()
             .child(
+                // Always leaves room for the activity.
                 div()
-                    .flex()
-                    .flex_col()
+                    .id("own")
                     .flex_none()
-                    .gap(px(8.))
-                    .px(px(14.))
-                    .pb(px(12.))
+                    .max_h(relative(0.75))
+                    .overflow_y_scroll()
                     .border_b_1()
                     .border_color(p.border)
-                    .children(stream.map(|s| self.about(&s, cx)))
-                    .when(loading, |d| d.child(div().text_color(p.dim).child("Loading…")))
-                    .children(problem.map(warn)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .px(px(14.))
+                            .pb(px(12.))
+                            .children(stream.map(|s| self.about(&s, cx)))
+                            .when(loading, |d| d.child(div().text_color(p.dim).child("Loading…")))
+                            .children(problem.map(warn)),
+                    ),
             )
             .child(
                 div()

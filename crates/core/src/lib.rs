@@ -18,6 +18,7 @@ pub mod message;
 pub mod rules;
 pub mod settings;
 pub mod sim;
+pub mod vote;
 
 pub use emotes::{Emote, EmoteIndex, Provider};
 pub use engine::{Command, Engine, Event};

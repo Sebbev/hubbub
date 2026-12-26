@@ -23,6 +23,7 @@ mod tests;
 mod theme;
 mod tray;
 mod ui;
+mod votes;
 mod windows;
 mod workspace;
 

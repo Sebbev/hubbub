@@ -54,6 +54,9 @@ pub const SHOW_SCOPES: &[&str] = &[
     "moderator:manage:shoutouts",
 ];
 
+/// Polls and predictions, which came after those.
+pub const VOTE_SCOPES: &[&str] = &["channel:manage:polls", "channel:manage:predictions"];
+
 /// What a sign-in asks for besides reading and writing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tools {
@@ -68,6 +71,7 @@ impl Tools {
             (self.moderator, MOD_SCOPES),
             (self.streamer, STREAM_SCOPES),
             (self.streamer, SHOW_SCOPES),
+            (self.streamer, VOTE_SCOPES),
         ] {
             for scope in more.iter().filter(|_| on) {
                 if !scopes.contains(scope) {
@@ -107,6 +111,10 @@ impl Account {
         SHOW_SCOPES.iter().all(|s| self.can(s))
     }
 
+    pub fn can_hold_votes(&self) -> bool {
+        VOTE_SCOPES.iter().all(|s| self.can(s))
+    }
+
     /// What signing in again must not take away.
     pub fn tools(&self) -> Tools {
         Tools { moderator: self.can_moderate(), streamer: self.can_stream() }
@@ -120,7 +128,7 @@ impl Account {
     pub fn up_to_date(&self) -> bool {
         CHAT_SCOPES.iter().all(|s| self.can(s))
             && (!self.can_moderate() || self.can(CHAT_MODES))
-            && (!self.can_stream() || self.can_run_show())
+            && (!self.can_stream() || (self.can_run_show() && self.can_hold_votes()))
     }
 
     /// False for those who signed in before Hubbub asked for this.

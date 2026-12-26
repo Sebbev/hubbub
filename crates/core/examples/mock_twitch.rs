@@ -290,6 +290,8 @@ async fn http(mut stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
         data = json!([{"next_ad_at": now + 740, "duration": 60, "snooze_count": 3}]);
     } else if call.contains("/channels/commercial") {
         data = json!([{"length": body["length"], "message": "", "retry_after": 480}]);
+    } else if call.contains("/helix/polls") || call.contains("/helix/predictions") {
+        data = votes(&call, &body);
     } else if call.contains("/streams/markers") {
         data = json!([{"position_seconds": 4990}]);
     } else if call.contains("/search/categories") {
@@ -392,4 +394,40 @@ async fn http(mut stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
         answer.len()
     );
     stream.write_all(response.as_bytes()).await.ok();
+}
+
+/// Keeps one poll and one prediction, which gain a bit every time they are
+/// looked at.
+fn votes(call: &str, body: &Value) -> Value {
+    use std::sync::Mutex;
+    static NOW: Mutex<[Value; 2]> = Mutex::new([Value::Null, Value::Null]);
+    let poll = call.contains("/polls");
+    let mut now = NOW.lock().unwrap();
+    let vote = &mut now[usize::from(!poll)];
+    let list = if poll { "choices" } else { "outcomes" };
+    if call.starts_with("POST") {
+        *vote = body.clone();
+        let since = chrono::Utc::now();
+        vote["id"] = since.timestamp_millis().to_string().into();
+        vote["status"] = "ACTIVE".into();
+        vote[if poll { "started_at" } else { "created_at" }] = since.to_rfc3339().into();
+        for (ix, choice) in vote[list].as_array_mut().into_iter().flatten().enumerate() {
+            choice["id"] = format!("{ix}").into();
+        }
+    } else if call.starts_with("PATCH") {
+        vote["status"] = body["status"].clone();
+        vote["winning_outcome_id"] = body["winning_outcome_id"].clone();
+    } else if vote["status"] == "ACTIVE" {
+        for (ix, choice) in vote[list].as_array_mut().into_iter().flatten().enumerate() {
+            let more = |key: &str, by: usize| {
+                json!(choice[key].as_u64().unwrap_or_default() + (by * (7 + ix * 5)) as u64)
+            };
+            let (votes, users, points) =
+                (more("votes", 1), more("users", 1), more("channel_points", 130));
+            choice["votes"] = votes;
+            choice["users"] = users;
+            choice["channel_points"] = points;
+        }
+    }
+    if vote.is_null() { json!([]) } else { json!([vote]) }
 }

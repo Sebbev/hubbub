@@ -10,7 +10,10 @@ use crate::{
 use chat_core::{
     Command, Event, Message, Settings,
     activity::{Activity, What},
-    auth::{Account, CHAT_MODES, CHAT_SCOPES, CLIPS, MOD_SCOPES, SHOW_SCOPES, Tools, WHISPERS},
+    auth::{
+        Account, CHAT_MODES, CHAT_SCOPES, CLIPS, MOD_SCOPES, SHOW_SCOPES, Tools, VOTE_SCOPES,
+        WHISPERS,
+    },
     badges::{Badge, BadgeIndex},
     eventsub::{Held, ModEvent},
     helix::{
@@ -19,6 +22,7 @@ use chat_core::{
     },
     message::User,
     settings::{Paths, StreamerMode, Tab},
+    vote::{Choice, Ending, NewVote, Vote, VoteKind, VoteState},
 };
 use gpui::{
     AppContext, Bounds, Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton, Pixels, Point,
@@ -1168,6 +1172,7 @@ fn streamers_run_their_stream_from_a_panel(cx: &mut TestAppContext) {
         on_air: Some(OnAir { since: "2026-01-02T03:04:05Z".into(), viewers: 3 }),
         modes: Modes { slow: Some(30), ..Default::default() },
         ads: None,
+        votes: None,
     };
     app.event(Event::MyStream(Ok(stream.clone())));
 
@@ -1353,4 +1358,128 @@ fn ads_raids_and_shoutouts_need_a_clear_yes(cx: &mut TestAppContext) {
     app.write("/raid bob");
     app.keys("enter");
     assert!(shown(&app).is_empty(), "someone else's chat");
+}
+
+#[gpui::test]
+fn polls_and_predictions_run_from_the_panel(cx: &mut TestAppContext) {
+    let mut app = start("votes", &[&["me"]], cx);
+    let click = |app: &mut App, what: &'static str| {
+        app.draw();
+        let at = app.cx.debug_bounds(what).unwrap_or_else(|| panic!("no {what}")).center();
+        app.cx.simulate_click(at, Modifiers::default());
+        app.cx.run_until_parked();
+    };
+    let shown = |app: &App| {
+        let action = |c| if let Command::Show(action) = c { Some(action) } else { None };
+        app.sent.borrow_mut().drain(..).filter_map(action).collect::<Vec<_>>()
+    };
+    let there = |app: &mut App, what: &'static str| {
+        app.draw();
+        app.cx.debug_bounds(what).is_some()
+    };
+    let account = |scopes: Vec<&str>| {
+        let scopes = scopes.iter().map(|s| s.to_string()).collect();
+        Event::SignedIn(Account { id: "me".into(), login: "me".into(), scopes })
+    };
+    let vote = |kind, id: &str, state, counts: [u64; 2]| Vote {
+        kind,
+        id: id.into(),
+        title: "Do I win?".into(),
+        choices: [("a", "Yes"), ("b", "No")]
+            .into_iter()
+            .zip(counts)
+            .map(|((id, title), count)| Choice {
+                id: id.into(),
+                title: title.into(),
+                count,
+                people: 1,
+            })
+            .collect(),
+        state,
+        ends_at_ms: chat_core::now_ms() + 60_000,
+        winner: None,
+    };
+    let stream = |votes| Event::MyStream(Ok(MyStream { votes, ..Default::default() }));
+    let changed = |vote| Event::ModQueue(ModEvent::Vote(vote));
+
+    // Signed in before these came along.
+    let tools = Tools { moderator: false, streamer: true };
+    let old = tools.scopes().into_iter().filter(|s| !VOTE_SCOPES.contains(s)).collect();
+    app.event(account(old));
+    app.keys("main-shift-s");
+    app.event(stream(None));
+    assert!(!there(&mut app, "new-poll"));
+    click(&mut app, "show-tools");
+    assert!(matches!(app.sent.borrow().last(), Some(Command::SignIn(t)) if *t == tools));
+
+    // An old poll isn't news.
+    app.event(account(tools.scopes()));
+    app.event(stream(Some(vec![vote(VoteKind::Poll, "old", VoteState::Over, [1, 2])])));
+    assert!(!there(&mut app, "poll-0") && !there(&mut app, "show-tools"));
+    shown(&app);
+
+    click(&mut app, "new-poll");
+    app.write("Do I win?");
+    click(&mut app, "choice-0");
+    app.write("Yes");
+    click(&mut app, "start-vote");
+    assert!(shown(&app).is_empty(), "one choice is no choice");
+    click(&mut app, "choice-1");
+    app.write("No, and this is far too long");
+    click(&mut app, "start-vote");
+    assert!(shown(&app).is_empty(), "too long for Twitch");
+    click(&mut app, "choice-1");
+    app.keys("main-a backspace");
+    app.write("No");
+    assert!(there(&mut app, "choice-2"), "room for one more");
+    click(&mut app, "length-60");
+    click(&mut app, "start-vote");
+    click(&mut app, "start-vote");
+    let new = NewVote {
+        kind: VoteKind::Poll,
+        title: "Do I win?".into(),
+        choices: vec!["Yes".into(), "No".into()],
+        seconds: 60,
+    };
+    let start_poll = ShowAction::StartVote(new);
+    assert_eq!(shown(&app), std::slice::from_ref(&start_poll), "only once");
+    let refused = Err(anyhow::anyhow!("no"));
+    app.event(Event::Shown { action: start_poll.clone(), result: refused });
+    click(&mut app, "start-vote");
+    assert_eq!(shown(&app), std::slice::from_ref(&start_poll), "what was written is still there");
+    let poll = vote(VoteKind::Poll, "p", VoteState::Open, [0, 0]);
+    let started = Shown { vote: Some(poll), ..Default::default() };
+    app.event(Event::Shown { action: start_poll, result: Ok(started) });
+    assert!(!there(&mut app, "question") && !there(&mut app, "new-poll"));
+
+    app.event(changed(vote(VoteKind::Poll, "p", VoteState::Open, [3, 1])));
+    click(&mut app, "poll-0");
+    click(&mut app, "end-poll");
+    let end = ShowAction::EndVote { id: "p".into(), how: Ending::EndPoll };
+    assert_eq!(shown(&app), [end]);
+    app.event(changed(vote(VoteKind::Poll, "p", VoteState::Over, [4, 1])));
+    app.event(changed(vote(VoteKind::Poll, "p", VoteState::Open, [3, 1])));
+    app.hub.read_with(app.cx, |h, _| assert_eq!(h.own.votes[0].total(), 5, "it stays over"));
+    click(&mut app, "close-poll");
+    // Twitch says it a second time when it puts the poll away.
+    app.event(changed(vote(VoteKind::Poll, "p", VoteState::Over, [4, 1])));
+    assert!(!there(&mut app, "poll-0"));
+
+    // Points are only paid out after a second click.
+    app.event(changed(vote(VoteKind::Prediction, "q", VoteState::Open, [500, 20])));
+    click(&mut app, "prediction-1");
+    assert!(!there(&mut app, "pay-out"), "still open");
+    click(&mut app, "lock");
+    app.event(changed(vote(VoteKind::Prediction, "q", VoteState::Locked, [500, 20])));
+    assert!(!there(&mut app, "pay-out") && !there(&mut app, "lock"));
+    click(&mut app, "prediction-1");
+    let end = |how| ShowAction::EndVote { id: "q".into(), how };
+    assert_eq!(shown(&app), [end(Ending::Lock)]);
+    click(&mut app, "pay-out");
+    click(&mut app, "cancel-vote");
+    assert_eq!(shown(&app), [end(Ending::Won("b".into())), end(Ending::Cancel)]);
+    // Seen by asking, in case the news of it got lost.
+    let over = vote(VoteKind::Prediction, "q", VoteState::Canceled, [500, 20]);
+    app.event(stream(Some(vec![over])));
+    assert!(!there(&mut app, "cancel-vote") && there(&mut app, "new-prediction"));
 }

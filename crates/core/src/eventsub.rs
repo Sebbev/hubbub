@@ -6,6 +6,7 @@ use crate::{
     auth::WHISPERS,
     helix::{Channel, Helix, UnbanRequest, unban_request},
     message::User,
+    vote::Vote,
 };
 use anyhow::{Result, bail};
 use futures_util::StreamExt;
@@ -54,6 +55,8 @@ pub enum ModEvent {
         to: String,
         viewers: u64,
     },
+    /// A poll or prediction of the user's own started or changed.
+    Vote(Vote),
     /// Viewers of the user's channel see ads for this many seconds.
     AdBreak {
         seconds: u32,
@@ -78,9 +81,18 @@ const FEED: [(&str, &str, bool); 7] = [
     ("channel.cheer", "1", true),
     ("channel.channel_points_custom_reward_redemption.add", "1", true),
 ];
+const VOTES: [&str; 7] = [
+    "channel.poll.begin",
+    "channel.poll.progress",
+    "channel.poll.end",
+    "channel.prediction.begin",
+    "channel.prediction.progress",
+    "channel.prediction.lock",
+    "channel.prediction.end",
+];
 /// Twitch allows 300 subscriptions per connection. One each is for whispers,
 /// raids that go out and ad breaks.
-const MAX_CHANNELS: usize = (297 - FEED.len()) / SUBSCRIPTIONS.len();
+const MAX_CHANNELS: usize = (297 - FEED.len() - VOTES.len()) / SUBSCRIPTIONS.len();
 
 pub async fn run(url: String, helix: Helix, events: mpsc::UnboundedSender<ModEvent>) {
     let mut backoff = Duration::from_secs(2);
@@ -217,6 +229,9 @@ async fn follow_own(helix: &Helix, session_id: &str) -> std::result::Result<(), 
     if earns && helix.session.account.can_run_show() {
         more.push(("channel.ad_break.begin", json!({"broadcaster_user_id": me})));
     }
+    if earns && helix.session.account.can_hold_votes() {
+        more.extend(VOTES.map(|kind| (kind, json!({"broadcaster_user_id": me}))));
+    }
     for (kind, about) in more {
         if let Err(error) = helix.subscribe(session_id, kind, "1", about).await {
             failed.push(format!("{kind} ({error:#})"));
@@ -273,6 +288,7 @@ fn parse(json: &Value) -> Option<ModEvent> {
             text: event["whisper"]["text"].as_str().unwrap_or_default().to_owned(),
         },
         "channel.unban_request.resolve" => ModEvent::UnbanResolved { request_id: get("id") },
+        kind if VOTES.contains(&kind) => ModEvent::Vote(Vote::from_event(kind, event)?),
         kind => {
             let id = json["metadata"]["message_id"].as_str().unwrap_or_default();
             ModEvent::Activity(activity::parse(kind, id, crate::now_ms(), event)?)

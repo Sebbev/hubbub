@@ -1,6 +1,11 @@
 //! The parts of the Twitch API the app uses.
 
-use crate::{auth::Session, badges::BadgeIndex, rules::Rules};
+use crate::{
+    auth::Session,
+    badges::BadgeIndex,
+    rules::Rules,
+    vote::{Ending, NewVote, Vote, VoteKind},
+};
 use anyhow::{Result, bail};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -93,6 +98,9 @@ pub struct MyStream {
     pub modes: Modes,
     /// Only while live, for channels that can have ads.
     pub ads: Option<Ads>,
+    /// The latest poll and prediction, also when they are over. None if the
+    /// channel can't have any.
+    pub votes: Option<Vec<Vote>>,
 }
 
 /// Times are in seconds since 1970, and 0 when there is none.
@@ -116,6 +124,11 @@ pub enum ShowAction {
     Raid(String),
     Shoutout(String),
     CancelRaid,
+    StartVote(NewVote),
+    EndVote {
+        id: String,
+        how: Ending,
+    },
 }
 
 /// How a [`ShowAction`] went.
@@ -127,6 +140,8 @@ pub struct Shown {
     pub seconds: u32,
     /// How many seconds until another ad can run.
     pub again: u32,
+    /// The poll or prediction, as it is now.
+    pub vote: Option<Vote>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -415,12 +430,19 @@ impl Helix {
         )?;
         let (info, live) = (&info["data"][0], &live["data"][0]);
         let on_air = live["started_at"].is_string();
-        let ads = if on_air && self.session.account.can_run_show() && self.earns().await? {
-            // Without the schedule, an ad can still be started.
-            Some(self.ads().await.unwrap_or_default())
-        } else {
-            None
+        let (can_show, can_vote) =
+            (self.session.account.can_run_show(), self.session.account.can_hold_votes());
+        let earns = ((on_air && can_show) || can_vote) && self.earns().await?;
+        // Without the schedule, an ad can still be started. The same goes for votes.
+        let ads = async {
+            if on_air && can_show && earns {
+                Some(self.ads().await.unwrap_or_default())
+            } else {
+                None
+            }
         };
+        let votes = async { if can_vote && earns { Some(self.votes().await) } else { None } };
+        let (ads, votes) = tokio::join!(ads, votes);
         Ok(MyStream {
             title: string(info, "title"),
             category: Category { id: string(info, "game_id"), name: string(info, "game_name") },
@@ -430,7 +452,19 @@ impl Helix {
             }),
             modes: Modes::parse(&rules["data"][0]),
             ads,
+            votes,
         })
+    }
+
+    /// The latest poll and prediction.
+    async fn votes(&self) -> Vec<Vote> {
+        let latest = |kind| async move {
+            let query = [("broadcaster_id", self.session.account.id.as_str()), ("first", "1")];
+            let answer = self.call(Method::GET, votes_path(kind), &query, None).await.ok()?;
+            Vote::from_answer(kind, &answer["data"][0])
+        };
+        let (poll, prediction) = tokio::join!(latest(VoteKind::Poll), latest(VoteKind::Prediction));
+        poll.into_iter().chain(prediction).collect()
     }
 
     async fn ads(&self) -> Result<Ads> {
@@ -482,6 +516,32 @@ impl Helix {
                 ];
                 self.call(Method::POST, "chat/shoutouts", &query, None).await?;
                 shown.name = name;
+            }
+            ShowAction::StartVote(new) => {
+                let titles: Vec<_> = new.choices.iter().map(|c| json!({"title": c})).collect();
+                let (choices, length) = match new.kind {
+                    VoteKind::Poll => ("choices", "duration"),
+                    VoteKind::Prediction => ("outcomes", "prediction_window"),
+                };
+                let body = json!({"broadcaster_id": me, "title": new.title, choices: titles,
+                                  length: new.seconds});
+                let answer = self.call(Method::POST, votes_path(new.kind), &[], Some(body)).await?;
+                shown.vote = Vote::from_answer(new.kind, &answer["data"][0]);
+            }
+            ShowAction::EndVote { id, how } => {
+                let status = match how {
+                    Ending::EndPoll => "TERMINATED",
+                    Ending::Lock => "LOCKED",
+                    Ending::Won(_) => "RESOLVED",
+                    Ending::Cancel => "CANCELED",
+                };
+                let mut body = json!({"broadcaster_id": me, "id": id, "status": status});
+                if let Ending::Won(outcome) = how {
+                    body["winning_outcome_id"] = outcome.as_str().into();
+                }
+                let kind = how.kind();
+                let answer = self.call(Method::PATCH, votes_path(kind), &[], Some(body)).await?;
+                shown.vote = Vote::from_answer(kind, &answer["data"][0]);
             }
         }
         Ok(shown)
@@ -591,6 +651,13 @@ impl Helix {
         });
         self.call(Method::POST, "eventsub/subscriptions", &[], Some(body)).await?;
         Ok(())
+    }
+}
+
+fn votes_path(kind: VoteKind) -> &'static str {
+    match kind {
+        VoteKind::Poll => "polls",
+        VoteKind::Prediction => "predictions",
     }
 }
 

@@ -9,6 +9,7 @@ use chat_core::{
     helix::{Ads, Category, ChatMode, Helix, LiveList, ModAction, ShowAction},
     logs,
     settings::Paths,
+    vote::{Ending, NewVote, VoteKind, VoteState},
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -131,6 +132,17 @@ fn answer(call: &str, body: &str, authorized: bool) -> (u16, Value) {
     }
     if call.starts_with("POST /helix/channels/commercial") {
         return (200, json!({"data": [{"length": 30, "message": "", "retry_after": 480}]}));
+    }
+    if call.contains("/helix/polls") || call.starts_with("GET /helix/predictions") {
+        let choices = json!([{"id": "a", "title": "Yes", "votes": 2}, {"id": "b", "title": "No"}]);
+        let status = if call.starts_with("PATCH") { "TERMINATED" } else { "ACTIVE" };
+        let poll = json!({"id": "p", "title": "Shoes?", "choices": choices, "status": status,
+                          "duration": 60, "started_at": "2026-01-02T03:04:05Z"});
+        let none = call.contains("/predictions");
+        return (200, json!({"data": if none { json!([]) } else { json!([poll]) }}));
+    }
+    if call.contains("/helix/predictions") {
+        return (400, json!({"message": "The title is too long"}));
     }
     if call.contains("/chat/shoutouts") {
         return (429, json!({"message": "Wait for the cooldown"}));
@@ -288,6 +300,10 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         };
         ws.send(Ws::text(raid("r1", "1").to_string())).await.unwrap();
         ws.send(Ws::text(raid("r2", "8").to_string())).await.unwrap();
+        let vote = json!({"id": "p", "title": "Shoes?", "status": "completed",
+                          "choices": [{"id": "a", "title": "Yes", "votes": 5}]});
+        let vote = json!({"subscription": {"type": "channel.poll.end"}, "event": vote});
+        ws.send(send("notification", vote)).await.unwrap();
         // Twitch may send the same one twice.
         for _ in 0..2 {
             ws.send(Ws::text(follow.to_string())).await.unwrap();
@@ -344,6 +360,8 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         assert_eq!(mine.on_air.unwrap().viewers, 3);
         assert_eq!((mine.modes.slow, mine.modes.followers), (Some(30), Some(0)));
         assert!(!mine.modes.emotes);
+        let votes = mine.votes.unwrap();
+        assert_eq!((votes.len(), votes[0].kind, votes[0].total()), (1, VoteKind::Poll, 2));
         assert_eq!(mine.ads, Some(Ads { next_at: 1_700_000_000, length: 60, snoozes: 2 }));
 
         // The mod queue: a request from while we were away, and a live hold.
@@ -380,6 +398,12 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         })
         .await;
         assert_eq!(came, What::Raided { viewers: 4 });
+        let vote = until(&mut rx, |e| match e {
+            Event::ModQueue(ModEvent::Vote(vote)) => Some(vote),
+            _ => None,
+        })
+        .await;
+        assert_eq!((vote.state, vote.total()), (VoteState::Over, 5));
         let follow = until(&mut rx, |e| match e {
             Event::ModQueue(ModEvent::Activity(a)) => Some(a),
             _ => None,
@@ -421,6 +445,33 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
             let result = result.map_err(|e| e.to_string());
             let result = result.as_ref().map(|s| (s.name.as_str(), s.seconds, s.again));
             assert_eq!(result.map_err(|e| e.as_str()), outcome);
+        }
+        let new = |kind| NewVote {
+            kind,
+            title: "Shoes?".into(),
+            choices: vec!["Yes".into(), "No".into()],
+            seconds: 60,
+        };
+        for (action, state) in [
+            (ShowAction::StartVote(new(VoteKind::Poll)), Ok(VoteState::Open)),
+            (ShowAction::EndVote { id: "p".into(), how: Ending::EndPoll }, Ok(VoteState::Over)),
+            (ShowAction::StartVote(new(VoteKind::Prediction)), Err("The title is too long")),
+            (
+                ShowAction::EndVote { id: "q".into(), how: Ending::Won("b".into()) },
+                Err("The title is too long"),
+            ),
+        ] {
+            engine.send(Command::Show(action.clone()));
+            let result = until(&mut rx, |e| match e {
+                Event::Shown { action: a, result } if a == action => Some(result),
+                _ => None,
+            })
+            .await;
+            match (result, state) {
+                (Ok(shown), Ok(state)) => assert_eq!(shown.vote.unwrap().state, state),
+                (Err(error), Err(text)) => assert_eq!(error.to_string(), text),
+                (result, _) => panic!("{action:?}: {result:?}"),
+            }
         }
         engine.send(Command::AddMarker);
         let refused = until(&mut rx, |e| match e {
@@ -572,11 +623,21 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
     assert!(!seen.iter().any(|(c, _)| c.contains("/public/")), "signed in, so Twitch is asked");
     let edit = body("PATCH /helix/channels?broadcaster_id=1");
     assert_eq!(*edit, json!({"title": "New"}), "the category stays as it is");
-    // Four event types for my own channel and for ann, seven kinds of activity, and one
-    // each for whispers, raids that go out and ad breaks.
+    let poll = body("POST /helix/polls");
+    assert_eq!((&poll["choices"][1], &poll["duration"]), (&json!({"title": "No"}), &json!(60)));
+    let guess = body("POST /helix/predictions");
+    assert_eq!(
+        (&guess["outcomes"][0], &guess["prediction_window"]),
+        (&json!({"title": "Yes"}), &json!(60))
+    );
+    let paid = json!({"broadcaster_id": "1", "id": "q", "status": "RESOLVED",
+                      "winning_outcome_id": "b"});
+    assert_eq!(*body("PATCH /helix/predictions"), paid);
+    // Four event types for my own channel and for ann, seven kinds of activity, seven for
+    // polls and predictions, and one each for whispers, raids that go out and ad breaks.
     let asked: Vec<_> =
         seen.iter().filter(|(c, _)| c.contains("eventsub/subscriptions")).map(|(_, b)| b).collect();
-    assert_eq!(asked.len(), 18);
+    assert_eq!(asked.len(), 25);
     let raid = asked.iter().find(|b| b["type"] == "channel.raid").unwrap();
     assert_eq!(raid["condition"], json!({"to_broadcaster_user_id": "1"}));
 
