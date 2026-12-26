@@ -25,6 +25,7 @@
 			Your sign-in. You approve Hubbub on Twitch's page, and the key Twitch gives back is stored in
 			your computer's own password store.
 		</li>
+		<li>Your notes about people. They are never sent anywhere, and streamer mode hides them.</li>
 		<li>The player's cookies, kept apart from your browser's.</li>
 	</ul>
 

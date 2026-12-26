@@ -21,13 +21,19 @@
 			'sannaplays',
 			'#e070d8',
 			'does it have 7TV',
-			"Yes, and BetterTTV, FrankerFaceZ and Twitch's own. Pick one from the emote menu next to the message field, which starts with the ones you used last. Or type : and two letters and it suggests some."
+			"Yes, and BetterTTV, FrankerFaceZ and Twitch's own. The emote menu has a tab for each, with your sub emotes sorted by channel. Or type : and two letters and it suggests some."
 		],
 		[
 			'quietfox',
 			'#ff7a7a',
 			"how do I know who's live?",
 			'There is a list of everyone you follow who is live, with a picture of each stream.'
+		],
+		[
+			'GrumpyCat99',
+			'#ff8a5c',
+			'who was that again?',
+			"Click a name to see when they joined Twitch and what they've written, and to mention, whisper, time out or ban them. Mods and streamers also see how long they've followed. You can leave a note there that only you see."
 		],
 		[
 			'Lagspike',
