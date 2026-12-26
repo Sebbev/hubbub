@@ -1603,6 +1603,17 @@ fn emotes_can_be_picked(cx: &mut TestAppContext) {
     });
     assert_eq!(sent.as_deref(), Some("hi KEKW KEKW catJAM ! catJAM"));
     assert!(!there(&mut app, "emote-8"), "sending closes it");
+
+    // One tab for each source there is.
+    let kappa = std::sync::Arc::new(Emote::twitch("25", "Kappa"));
+    let set = chat_core::EmoteSet { emotes: vec![kappa], ..Default::default() };
+    app.event(Event::UserEmotes(vec![set]));
+    click(&mut app, "emotes");
+    assert!(there(&mut app, "emote-tab-2") && !there(&mut app, "emote-tab-3"));
+    click(&mut app, "emote-tab-1");
+    assert!(!there(&mut app, "emote-24"), "only Twitch");
+    app.cx.simulate_keystrokes("enter");
+    assert_eq!(written(&mut app), "Kappa ");
 }
 
 #[gpui::test]
@@ -1614,4 +1625,63 @@ fn feedback_opens_a_page(cx: &mut TestAppContext) {
     app.cx.simulate_click(at, Modifiers::default());
     let url = app.cx.opened_url().expect("a page");
     assert!(url.starts_with("https://github.com/Sebbev/hubbub/issues/new?body="));
+}
+
+#[gpui::test]
+fn a_user_card_keeps_up_and_helps_to_write(cx: &mut TestAppContext) {
+    use chat_core::helix::Person;
+    let mut app = start("card", &[&["ann"]], cx);
+    app.sign_in();
+    app.say("ann", "1", "bob", "hello");
+    let there = |app: &mut App, what: &'static str| {
+        app.draw();
+        app.cx.debug_bounds(what).is_some()
+    };
+    let click = |app: &mut App, what: &'static str| {
+        app.draw();
+        let at = app.cx.debug_bounds(what).unwrap_or_else(|| panic!("no {what}")).center();
+        app.cx.simulate_click(at, Modifiers::default());
+    };
+    let open = |app: &mut App, login: &str| {
+        app.sent.borrow_mut().clear();
+        let id = format!("id-{login}");
+        let user = User { id, login: login.into(), name: login.into() };
+        let pane = app.pane();
+        pane.update(app.cx, |pane, cx| pane.open_card(user, cx));
+        app.cx.run_until_parked();
+        app.pane().read_with(app.cx, |pane, _| pane.user_card().expect("open").clone())
+    };
+
+    let card = open(&mut app, "bob");
+    let asked = app.sent.borrow().iter().any(
+        |c| matches!(c, Command::LoadPerson { login, channel, .. } if login == "bob" && channel == "ann"),
+    );
+    assert!(asked, "asks Twitch who it is");
+    app.say("ann", "2", "eve", "not this one");
+    app.say("ann", "3", "bob", "and more");
+    let texts = card.read_with(app.cx, |card, _| card.texts());
+    assert_eq!(texts, ["and more", "hello"], "without opening it again");
+
+    let person =
+        |name: &str| Person { created_ms: Some(1), name: name.into(), ..Default::default() };
+    for (login, channel) in [("eve", "ann"), ("bob", "zed"), ("bob", "ann")] {
+        let known = card.read_with(app.cx, |card, _| card.knows_age());
+        assert!(!known, "that was about someone or somewhere else");
+        let (login, channel) = (login.to_owned(), channel.to_owned());
+        app.event(Event::Person { person: person(&login), login, channel, picture: None });
+    }
+    assert!(card.read_with(app.cx, |card, _| card.knows_age()));
+
+    assert!(there(&mut app, "card-mod"));
+    app.cx.simulate_input("hey");
+    click(&mut app, "card-mention");
+    assert_eq!(app.typed(), "hey @bob ");
+    click(&mut app, "card-whisper");
+    assert_eq!(app.typed(), "/w bob hey @bob ");
+
+    open(&mut app, "ann");
+    assert!(there(&mut app, "card-mention"));
+    assert!(!there(&mut app, "card-mod"), "nobody can ban the streamer");
+    open(&mut app, "me");
+    assert!(!there(&mut app, "card-mention") && !there(&mut app, "card-mod"));
 }

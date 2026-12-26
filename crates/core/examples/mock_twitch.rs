@@ -368,6 +368,27 @@ async fn http(mut stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
             ["Chess", "Factorio", "Just Chatting", "Celeste", "Software and Game Development"];
         let found = known.iter().enumerate().filter(|(_, n)| n.to_lowercase().contains(&query));
         data = found.map(|(id, name)| json!({"id": format!("{id}"), "name": name})).collect();
+    } else if call.contains("/chat/emotes/user?") {
+        let emote = |(id, name, kind, owner): &(&str, &str, &str, &str)| json!({"id": id, "name": name, "emote_type": kind, "owner_id": owner});
+        // Real pictures, whoever they are said to come from.
+        let mut list = vec![
+            ("25", "Kappa", "globals", "0"),
+            ("425618", "LUL", "globals", "0"),
+            ("354", "4Head", "globals", "0"),
+            ("86", "BibleThump", "globals", "0"),
+            ("41", "nightKreygasm", "subscriptions", "201"),
+            ("88", "nightPog", "subscriptions", "201"),
+            ("245", "nightSleeper", "bitstier", "201"),
+            ("28", "sannaMrDestructoid", "subscriptions", "202"),
+            ("30259", "sannaHey", "subscriptions", "202"),
+        ];
+        if call.contains("broadcaster_id=") {
+            list.push(("1902", "annKeepo", "follower", "ann"));
+        }
+        data = list.iter().map(emote).collect();
+    } else if call.contains("/users?id=20") {
+        data = json!([{"id": "201", "display_name": "NightOwl"},
+                      {"id": "202", "display_name": "sannaplays"}]);
     } else if call.contains("/users?id=me") {
         data = json!([{"id": "me", "broadcaster_type": "affiliate"}]);
     } else if call.contains("/streams") {
@@ -413,7 +434,11 @@ async fn http(mut stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
         };
     } else if call.contains("/users?login=") {
         let login = call.split("login=").nth(1).and_then(|s| s.split([' ', '&']).next());
-        data = json!([{"id": "101", "display_name": login}]);
+        let picture = "https://static-cdn.jtvnw.net/ttv-boxart/743-144x144.jpg";
+        data = json!([{"id": "101", "display_name": login, "profile_image_url": picture,
+                       "created_at": "2019-03-03T10:00:00Z"}]);
+    } else if call.contains("/channels/followers?") && call.contains("user_id=") {
+        data = json!([{"user_id": "101", "followed_at": "2024-06-01T10:00:00Z"}]);
     } else if call.starts_with("POST") && call.contains("/clips") {
         data = json!([{"id": "x", "edit_url": "https://example.com/clip"}]);
     } else if call.contains("/moderation/channels") {

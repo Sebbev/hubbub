@@ -12,19 +12,20 @@ use crate::{
     updates::Updates,
 };
 use chat_core::{
-    Command, Emote, EmoteIndex, Event, Message, MessageLog, Settings,
+    Command, Emote, EmoteIndex, EmoteSet, Event, Message, MessageLog, Settings,
     auth::{Account, Tools},
     badges::BadgeIndex,
     eventsub::{Held, ModEvent},
-    helix::{Channel as TwitchChannel, LiveList, ModAction, Stream, UnbanRequest},
+    helix::{Channel as TwitchChannel, LiveList, ModAction, Person, Stream, UnbanRequest},
     mentions::{Hidden, in_quiet_hours},
     message::{Kind, User},
     settings::{Appearance, Paths, StreamerMode, Workspace},
 };
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, Entity, EntityId, EventEmitter, Global,
+    AnyWindowHandle, App, AppContext, Context, Entity, EntityId, EventEmitter, Global, RenderImage,
     SystemNotification, px,
 };
+use image::Frame;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
@@ -42,6 +43,8 @@ pub struct Channel {
     pub added: u64,
     pub dropped: u64,
     pub emotes: Arc<EmoteIndex>,
+    /// Twitch emotes the user may only send here, because they follow the channel.
+    pub follower_emotes: Vec<Arc<Emote>>,
     pub badges: Arc<BadgeIndex>,
     /// Everyone seen here, by login.
     pub people: HashMap<String, User>,
@@ -150,6 +153,12 @@ pub enum HubEvent {
         failed: bool,
         can_undo: bool,
     },
+    Person {
+        login: String,
+        channel: String,
+        person: Person,
+        picture: Option<Arc<RenderImage>>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -193,6 +202,9 @@ pub struct Hub {
     pub queue: Vec<QueueItem>,
     pub moderated: Vec<TwitchChannel>,
     pub queue_problem: Option<String>,
+    /// The Twitch emotes the user may send everywhere, by channel.
+    pub emote_sets: Vec<EmoteSet>,
+    /// The same, all together.
     pub user_emotes: Vec<Arc<Emote>>,
     /// Who is live, as far as anyone asked.
     pub live: BTreeMap<LiveList, Vec<Stream>>,
@@ -271,6 +283,7 @@ impl Hub {
                 queue: Vec::new(),
                 moderated: Vec::new(),
                 queue_problem: None,
+                emote_sets: Vec::new(),
                 user_emotes: Vec::new(),
                 live: BTreeMap::new(),
                 live_problem: None,
@@ -563,6 +576,7 @@ impl Hub {
                 added: 0,
                 dropped: 0,
                 emotes: Arc::default(),
+                follower_emotes: Vec::new(),
                 badges: Arc::default(),
                 people: HashMap::new(),
                 unread: 0,
@@ -763,8 +777,12 @@ impl Hub {
                 self.restyle(cx);
                 cx.refresh_windows();
             }
-            Event::UserEmotes(emotes) => {
-                self.user_emotes = emotes.into_iter().map(Arc::new).collect();
+            Event::UserEmotes(sets) => {
+                self.user_emotes = sets.iter().flat_map(|s| s.emotes.iter().cloned()).collect();
+                self.emote_sets = sets;
+            }
+            Event::FollowerEmotes { channel, emotes } => {
+                self.update_channel(&channel, cx, |c| c.follower_emotes = emotes);
             }
             Event::Image { key, height, result } => {
                 self.images.borrow_mut().loaded(key, height, result);
@@ -773,6 +791,11 @@ impl Hub {
             Event::Preview { login, result } => {
                 let old = self.previews.borrow_mut().loaded(&login, result);
                 old.into_iter().for_each(|image| cx.drop_image(image, None));
+            }
+            Event::Person { login, channel, person, picture } => {
+                let frame = picture.and_then(|p| p.frames.into_iter().next());
+                let picture = frame.map(|f| Arc::new(RenderImage::new(vec![Frame::new(f.bgra)])));
+                cx.emit(HubEvent::Person { login, channel, person, picture });
             }
             Event::OpenBrowser(url) => self.open_approval(url, cx),
             Event::SignedIn(account) => {
@@ -792,6 +815,7 @@ impl Hub {
                 self.moderated.clear();
                 self.undo.clear();
                 self.user_emotes.clear();
+                self.emote_sets.clear();
                 self.live.clear();
                 self.live_problem = None;
                 self.prune_previews(cx);

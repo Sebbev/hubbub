@@ -322,9 +322,14 @@ impl ChatPane {
         }
     }
 
+    #[cfg(test)]
+    pub fn user_card(&self) -> Option<&Entity<UserCard>> {
+        self.card.as_ref()
+    }
+
     pub fn open_card(&mut self, user: User, cx: &mut Context<Self>) {
-        let (login, id) = (self.login.clone(), self.channel.read(cx).id.clone());
-        let card = cx.new(|cx| UserCard::new(user, login, id, cx));
+        let (pane, channel) = (cx.weak_entity(), self.channel.clone());
+        let card = cx.new(|cx| UserCard::new(user, channel, pane, cx));
         self._card = Some(cx.subscribe(&card, |this, _, _: &card::Close, cx| {
             this.card = None;
             cx.notify();
@@ -487,7 +492,8 @@ impl ChatPane {
         let input = self.input.read(cx);
         let (text, cursor) = (input.value(), input.cursor());
         let (hub, channel) = (self.hub.read(cx), self.channel.read(cx));
-        let emotes = channel.emotes.iter().chain(&hub.user_emotes);
+        let emotes = channel.emotes.iter();
+        let emotes = emotes.chain(&channel.follower_emotes).chain(&hub.user_emotes);
         let allowed = |who| match who {
             Who::Anyone => true,
             Who::Moderator => hub.can_moderate(&self.login),
@@ -552,6 +558,29 @@ impl ChatPane {
             });
             self.picker = Some((picker, events));
         }
+        cx.notify();
+    }
+
+    /// Starts a message to someone, keeping what was already written.
+    pub fn write_to(
+        &mut self,
+        user: &User,
+        whisper: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if whisper {
+            self.input.update(cx, |input, cx| {
+                let text = format!("/w {} {}", user.login, input.value());
+                let end = text.len();
+                input.set_value(text, window, cx);
+                input.set_selected_range(end..end, cx);
+                input.focus(window, cx);
+            });
+        } else {
+            self.insert_emote(&format!("@{}", user.name), window, cx);
+        }
+        self.suggestions.clear();
         cx.notify();
     }
 
@@ -1335,7 +1364,7 @@ impl ChatPane {
                     .flex()
                     .justify_end()
                     .child(
-                        div().w_full().max_w(px(350.)).h_full().max_h(px(460.)).child(card.clone()),
+                        div().w_full().max_w(px(370.)).h_full().max_h(px(520.)).child(card.clone()),
                     )
                     .into_any_element(),
             );

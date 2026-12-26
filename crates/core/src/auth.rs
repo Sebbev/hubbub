@@ -20,6 +20,7 @@ pub const CLIENT_ID: &str = "8ag8vsnrfq568azok6nnvx8yue7kzr";
 pub const REDIRECT_PORT: u16 = 3000;
 
 const FOLLOWS: &str = "user:read:follows";
+pub const FOLLOWERS: &str = "moderator:read:followers";
 pub const CLIPS: &str = "clips:edit";
 /// Both sending and receiving.
 pub const WHISPERS: &str = "user:manage:whispers";
@@ -38,7 +39,7 @@ pub const MOD_SCOPES: &[&str] = &[
 /// Only asked for when the user turns on the tools for their own stream.
 pub const STREAM_SCOPES: &[&str] = &[
     "channel:manage:broadcast",
-    "moderator:read:followers",
+    FOLLOWERS,
     "channel:read:subscriptions",
     "channel:read:redemptions",
     "bits:read",

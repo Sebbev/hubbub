@@ -2,7 +2,7 @@
 //! and receives [`Event`]s; closing a window changes nothing here.
 
 use crate::{
-    Emote, EmoteIndex, Endpoints, Message, Settings,
+    Emote, EmoteIndex, EmoteSet, Endpoints, Message, Settings,
     activity::Activity,
     auth::{
         Account, CLIENT_ID, REDIRECT_PORT, Session, SignIn, TokenStore, Tokens, Tools, WHISPERS,
@@ -10,7 +10,7 @@ use crate::{
     badges::{self, BadgeIndex},
     emotes::{self, Loaded},
     eventsub::{self, ModEvent},
-    helix::{Category, Helix, LiveList, ModAction, MyStream, ShowAction, Shown, Stream},
+    helix::{Category, Helix, LiveList, ModAction, MyStream, Person, ShowAction, Shown, Stream},
     images::{self, Decoded},
     irc::{self, IrcEvent, Line},
     logs::{self, LogWriter},
@@ -76,6 +76,12 @@ pub enum Command {
     /// Marks this moment in the recording of the user's stream.
     AddMarker,
     Show(ShowAction),
+    /// Asks who someone is, for their card in this channel.
+    LoadPerson {
+        login: String,
+        channel: String,
+        channel_id: Option<String>,
+    },
     /// `key` comes back with the result.
     LoadImage {
         key: String,
@@ -145,7 +151,12 @@ pub enum Event {
         channel: String,
         index: Arc<BadgeIndex>,
     },
-    UserEmotes(Vec<Emote>),
+    UserEmotes(Vec<EmoteSet>),
+    /// What the user may only send in this channel, because they follow it.
+    FollowerEmotes {
+        channel: String,
+        emotes: Vec<Arc<Emote>>,
+    },
     Image {
         key: String,
         height: u32,
@@ -154,6 +165,13 @@ pub enum Event {
     Preview {
         login: String,
         result: Result<Decoded>,
+    },
+    /// The answer to [`Command::LoadPerson`], if there is one, and their picture.
+    Person {
+        login: String,
+        channel: String,
+        person: Person,
+        picture: Option<Decoded>,
     },
     OpenBrowser(String),
     /// The answer to [`Command::CheckLive`].
@@ -504,6 +522,19 @@ impl State {
                     events.send(Event::Image { key, height, result }).ok();
                 });
             }
+            Command::LoadPerson { login, channel, channel_id } => {
+                // The card also works without this, so nothing is said when it fails.
+                let Some(helix) = self.helix.clone() else { return };
+                let (http, dir) = (self.http.clone(), self.paths.images.clone());
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    let Ok(person) = helix.person(&login, channel_id.as_deref()).await else {
+                        return;
+                    };
+                    let picture = images::load(&http, &dir, &person.picture, 96).await.ok();
+                    events.send(Event::Person { login, channel, person, picture }).ok();
+                });
+            }
             Command::LoadPreview { login, url, height } => {
                 let (http, events) = (self.http.clone(), self.events.clone());
                 let slots = self.image_slots.clone();
@@ -588,20 +619,30 @@ impl State {
         });
     }
 
-    /// Gets one channel's own badges, or Twitch's shared ones.
+    /// Gets one channel's own badges and follower emotes, or Twitch's shared badges.
     fn load_badges(&self, channel: Option<(String, String)>) {
         if self.resuming {
             return; // All are loaded once it is clear who is signed in.
         }
         let (helix, tx) = (self.helix.clone(), self.internal.clone());
         let (http, public) = (self.http.clone(), self.ends.public_badges.clone());
+        let events = self.events.clone();
         tokio::spawn(async move {
             let id = channel.as_ref().map(|(_, id)| id.as_str());
-            let result = match helix {
+            let result = match &helix {
                 Some(helix) => helix.badges(id).await,
                 None => badges::load_public(&http, &public, id).await,
             };
-            tx.send(Internal::Badges(channel.map(|(name, _)| name), result)).ok();
+            tx.send(Internal::Badges(channel.as_ref().map(|(name, _)| name.clone()), result)).ok();
+            // These also depend on who is signed in.
+            let Some((channel, id)) = channel else { return };
+            let emotes = match &helix {
+                Some(helix) => helix.follower_emotes(&id).await,
+                None => Ok(Vec::new()),
+            };
+            if let Ok(emotes) = emotes {
+                events.send(Event::FollowerEmotes { channel, emotes }).ok();
+            }
         });
     }
 

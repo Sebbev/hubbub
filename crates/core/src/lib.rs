@@ -22,7 +22,7 @@ pub mod sim;
 pub mod update;
 pub mod vote;
 
-pub use emotes::{Emote, EmoteIndex, Provider};
+pub use emotes::{Emote, EmoteIndex, EmoteSet, Provider};
 pub use engine::{Command, Engine, Event};
 pub use log::MessageLog;
 pub use message::{Message, Token, tokenize};

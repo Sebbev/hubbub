@@ -5,9 +5,9 @@ use crate::{
     pane::emote_preview,
     ui,
 };
-use chat_core::{Emote, EmoteIndex, Provider};
+use chat_core::{Emote, EmoteIndex, EmoteSet, Provider};
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, MouseButton,
+    App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, ScrollStrategy, StatefulInteractiveElement, Styled, Subscription,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
@@ -36,41 +36,98 @@ pub enum PickerEvent {
     Close,
 }
 
-/// Sorted into groups, or the best matches first while searching.
-fn lines(index: &EmoteIndex, mine: &[Arc<Emote>], recent: &[String], search: &str) -> Vec<Line> {
-    let mut seen = HashSet::new();
-    let all = index.iter().chain(mine).filter(|e| seen.insert(e.name.as_str()));
-    let mut out = Vec::new();
-    let mut group = |heading: &str, emotes: Vec<Arc<Emote>>| {
-        if !emotes.is_empty() {
-            out.push(Line::Heading(heading.into()));
-            out.extend(emotes.chunks(COLUMNS).map(|line| Line::Emotes(line.to_vec())));
+/// Everything that can be sent in one chat.
+struct Sources<'a> {
+    index: &'a EmoteIndex,
+    /// Only for followers of this channel.
+    followers: &'a [Arc<Emote>],
+    sets: &'a [EmoteSet],
+    /// The ID of the channel, whose set comes first.
+    here: Option<&'a str>,
+    recent: &'a [String],
+}
+
+impl Sources<'_> {
+    /// Under headings, without those that another one with the same name hides.
+    fn groups(&self) -> Vec<(Provider, String, Vec<Arc<Emote>>)> {
+        let mut groups = Vec::new();
+        let by_name = |emotes: &mut Vec<Arc<Emote>>| {
+            emotes.sort_by_cached_key(|e| (e.name.to_lowercase(), e.name.clone()));
+        };
+        let mut seen: HashSet<&str> = self.index.iter().map(|e| e.name.as_str()).collect();
+        let mut twitch = Vec::new();
+        let mut here: Vec<_> = self.followers.iter().collect();
+        for set in self.sets {
+            if !set.owner_id.is_empty() && self.here == Some(set.owner_id.as_str()) {
+                here.extend(&set.emotes);
+            } else {
+                let heading = match (set.owner_id.is_empty(), set.owner.is_empty()) {
+                    (true, _) => "Twitch, for everyone".into(),
+                    (false, true) => "Twitch, from another channel".into(),
+                    (false, false) => format!("Twitch, from {}", set.owner),
+                };
+                twitch.push((heading, set.emotes.iter().collect()));
+            }
         }
-    };
-    let search = search.trim().to_lowercase();
-    if !search.is_empty() {
-        let mut found: Vec<_> = all
-            .filter_map(|emote| {
-                let name = emote.name.to_lowercase();
-                let at = name.find(&search)?;
-                Some(((at != 0, name.len(), emote.name.clone()), emote.clone()))
-            })
-            .collect();
-        found.sort_by(|a, b| a.0.cmp(&b.0));
-        group("Found", found.into_iter().map(|(_, emote)| emote).collect());
-        return out;
+        twitch.insert(0, ("Twitch, from this channel".to_owned(), here));
+        for (heading, emotes) in twitch {
+            let emotes = emotes.into_iter().filter(|e| seen.insert(e.name.as_str()));
+            groups.push((Provider::Twitch, heading, emotes.cloned().collect::<Vec<_>>()));
+        }
+        let own = |emote: &Emote| self.index.is_own(&emote.name);
+        for (only_here, suffix) in [(true, "only in this chat"), (false, "in every chat")] {
+            for provider in [Provider::SevenTv, Provider::Bttv, Provider::Ffz] {
+                let fits = |e: &&Arc<Emote>| e.provider == provider && own(e) == only_here;
+                let emotes = self.index.iter().filter(fits).cloned().collect();
+                groups.push((provider, format!("{}, {suffix}", provider.label()), emotes));
+            }
+        }
+        // First what is special about this chat, last what always works.
+        groups.sort_by_key(|(_, heading, _)| match heading.as_str() {
+            "Twitch, from this channel" => 0,
+            heading if heading.ends_with("only in this chat") => 1,
+            "Twitch, for everyone" => 3,
+            heading if heading.ends_with("in every chat") => 4,
+            _ => 2,
+        });
+        groups.retain(|(_, _, emotes)| !emotes.is_empty());
+        groups.iter_mut().for_each(|(_, _, emotes)| by_name(emotes));
+        groups
     }
-    let mut all: Vec<_> = all.cloned().collect();
-    all.sort_by_cached_key(|e| (e.name.to_lowercase(), e.name.clone()));
-    let used = recent.iter().filter_map(|name| all.iter().find(|e| e.name == *name).cloned());
-    group("Used recently", used.collect());
-    let own = |emote: &Emote| index.is_own(&emote.name);
-    group("Only in this chat", all.iter().filter(|e| own(e)).cloned().collect());
-    for provider in [Provider::Twitch, Provider::SevenTv, Provider::Bttv, Provider::Ffz] {
-        let shared = all.iter().filter(|e| e.provider == provider && !own(e));
-        group(provider.label(), shared.cloned().collect());
+
+    /// Sorted into groups, or the best matches first while searching.
+    fn lines(&self, tab: Option<Provider>, search: &str) -> Vec<Line> {
+        let groups = self.groups();
+        let mut out = Vec::new();
+        let mut group = |heading: &str, emotes: Vec<Arc<Emote>>| {
+            if !emotes.is_empty() {
+                out.push(Line::Heading(heading.into()));
+                out.extend(emotes.chunks(COLUMNS).map(|line| Line::Emotes(line.to_vec())));
+            }
+        };
+        let shown = groups.iter().filter(|(provider, ..)| tab.is_none_or(|tab| tab == *provider));
+        let search = search.trim().to_lowercase();
+        if !search.is_empty() {
+            let mut found: Vec<_> = shown
+                .flat_map(|(_, _, emotes)| emotes)
+                .filter_map(|emote| {
+                    let name = emote.name.to_lowercase();
+                    let at = name.find(&search)?;
+                    Some(((at != 0, name.len(), emote.name.clone()), emote.clone()))
+                })
+                .collect();
+            found.sort_by(|a, b| a.0.cmp(&b.0));
+            group("Found", found.into_iter().map(|(_, emote)| emote).collect());
+            return out;
+        }
+        if tab.is_none() {
+            let all = || groups.iter().flat_map(|(_, _, emotes)| emotes);
+            let used = self.recent.iter().filter_map(|n| all().find(|e| e.name == *n).cloned());
+            group("Used recently", used.collect());
+        }
+        shown.for_each(|(_, heading, emotes)| group(heading, emotes.clone()));
+        out
     }
-    out
 }
 
 pub struct EmotePicker {
@@ -79,7 +136,11 @@ pub struct EmotePicker {
     search: Entity<InputState>,
     lines: Rc<Vec<Line>>,
     /// What the lines were made from.
-    from: (Arc<EmoteIndex>, usize),
+    from: (Arc<EmoteIndex>, usize, usize),
+    /// `None` shows all.
+    tab: Option<Provider>,
+    /// Those there are any emotes from.
+    tabs: Vec<Provider>,
     pointed: Option<Arc<Emote>>,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -116,13 +177,15 @@ impl EmotePicker {
             cx.observe(&channel, |this, _, cx| this.refresh(cx)),
             cx.observe(&hub, |this, _, cx| this.refresh(cx)),
         ];
-        let from = (channel.read(cx).emotes.clone(), hub.read(cx).user_emotes.len());
+        let from = Self::sources(&hub, &channel, cx);
         let mut this = Self {
             hub,
             channel,
             search,
             lines: Rc::default(),
             from,
+            tab: None,
+            tabs: Vec::new(),
             pointed: None,
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -131,21 +194,72 @@ impl EmotePicker {
         this
     }
 
+    fn sources(
+        hub: &Entity<Hub>,
+        channel: &Entity<Channel>,
+        cx: &App,
+    ) -> (Arc<EmoteIndex>, usize, usize) {
+        let channel = channel.read(cx);
+        let mine = hub.read(cx).user_emotes.len();
+        (channel.emotes.clone(), mine, channel.follower_emotes.len())
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let index = self.channel.read(cx).emotes.clone();
-        let mine = self.hub.read(cx).user_emotes.len();
-        if !Arc::ptr_eq(&index, &self.from.0) || mine != self.from.1 {
-            self.from = (index, mine);
+        let now = Self::sources(&self.hub, &self.channel, cx);
+        let same = Arc::ptr_eq(&now.0, &self.from.0);
+        if !same || (now.1, now.2) != (self.from.1, self.from.2) {
+            self.from = now;
             self.sort(cx);
         }
     }
 
+    fn show_tab(&mut self, tab: Option<Provider>, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        self.pointed = None;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.search.update(cx, |input, cx| input.focus(window, cx));
+        self.sort(cx);
+    }
+
     fn sort(&mut self, cx: &mut Context<Self>) {
-        let hub = self.hub.read(cx);
-        let search = self.search.read(cx).value();
-        let recent = &hub.settings.recent_emotes;
-        self.lines = Rc::new(lines(&self.from.0, &hub.user_emotes, recent, &search));
+        let (hub, channel) = (self.hub.read(cx), self.channel.read(cx));
+        let sources = Sources {
+            index: &channel.emotes,
+            followers: &channel.follower_emotes,
+            sets: &hub.emote_sets,
+            here: channel.id.as_deref(),
+            recent: &hub.settings.recent_emotes,
+        };
+        let have: HashSet<_> = sources.groups().iter().map(|(provider, ..)| *provider).collect();
+        let lines = sources.lines(self.tab, &self.search.read(cx).value());
+        self.tabs = [Provider::Twitch, Provider::SevenTv, Provider::Bttv, Provider::Ffz]
+            .into_iter()
+            .filter(|p| have.contains(p))
+            .collect();
+        self.lines = Rc::new(lines);
         cx.notify();
+    }
+
+    fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = ui::palette(cx);
+        let tabs = std::iter::once(None).chain(self.tabs.iter().copied().map(Some));
+        let tabs = tabs.enumerate().map(|(ix, tab)| {
+            let on = tab == self.tab;
+            div()
+                .id(("emote-tab", ix))
+                .debug_selector(move || format!("emote-tab-{ix}"))
+                .px(px(9.))
+                .py(px(3.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .text_color(if on { p.text } else { p.dim })
+                .when(on, |d| d.bg(p.raised))
+                .hover(|s| s.bg(p.raised))
+                .child(tab.map_or("All", Provider::label))
+                .on_click(cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)))
+        });
+        div().flex().gap(px(4.)).children(tabs.collect::<Vec<_>>())
     }
 
     fn pick(&mut self, emote: &Emote, done: bool, cx: &mut Context<Self>) {
@@ -215,7 +329,7 @@ impl Render for EmotePicker {
         let nothing = if self.search.read(cx).value().trim().is_empty() {
             "No emotes have loaded yet"
         } else {
-            "No emote has that name"
+            "No emote here has that name"
         };
         div()
             .occlude()
@@ -234,6 +348,7 @@ impl Render for EmotePicker {
             .rounded(px(10.))
             .shadow_lg()
             .child(Input::new(&self.search).small())
+            .child(self.tabs(cx))
             .child(
                 div()
                     .h(px(CELL * LINES))
@@ -262,31 +377,54 @@ mod tests {
         own.insert(emote(Provider::SevenTv, "annCat"));
         own.insert(emote(Provider::Ffz, "Clap"));
         let index = shared.with_own(&own);
-        let mine = [Arc::new(emote(Provider::Twitch, "Kappa"))];
-        let show = |recent: &[&str], search: &str| {
+        let twitch = |name| Arc::new(emote(Provider::Twitch, name));
+        let set = |id: &str, owner: &str, name| EmoteSet {
+            owner_id: id.into(),
+            owner: owner.into(),
+            emotes: vec![twitch(name)],
+        };
+        let sets = [set("2", "Bob", "bobHi"), set("1", "Ann", "annHi"), set("", "", "Kappa")];
+        let followers = [twitch("annFollow"), twitch("Clap")];
+        let show = |recent: &[&str], tab: Option<Provider>, search: &str| {
             let recent: Vec<_> = recent.iter().map(|r| r.to_string()).collect();
+            let sources = Sources {
+                index: &index,
+                followers: &followers,
+                sets: &sets,
+                here: Some("1"),
+                recent: &recent,
+            };
             let text = |line| match line {
                 Line::Heading(text) => format!("# {text}"),
                 Line::Emotes(emotes) => {
                     emotes.iter().map(|e| e.name.as_str()).collect::<Vec<_>>().join(" ")
                 }
             };
-            lines(&index, &mine, &recent, search).into_iter().map(text).collect::<Vec<_>>()
+            sources.lines(tab, search).into_iter().map(text).collect::<Vec<_>>()
         };
         assert_eq!(
-            show(&["Kappa", "gone"], ""),
+            show(&["Kappa", "gone"], None, ""),
             [
                 "# Used recently",
                 "Kappa",
-                "# Only in this chat",
-                "annCat Clap",
-                "# Twitch",
+                "# Twitch, from this channel",
+                "annFollow annHi",
+                "# 7TV, only in this chat",
+                "annCat",
+                "# FFZ, only in this chat",
+                "Clap",
+                "# Twitch, from Bob",
+                "bobHi",
+                "# Twitch, for everyone",
                 "Kappa",
-                "# BTTV",
-                "catJAM"
+                "# BTTV, in every chat",
+                "catJAM",
             ]
         );
-        assert_eq!(show(&["Kappa"], " CAT "), ["# Found", "catJAM annCat"]);
-        assert!(show(&[], "zzz").is_empty());
+        let bttv = show(&["Kappa"], Some(Provider::Bttv), "");
+        assert_eq!(bttv, ["# BTTV, in every chat", "catJAM"]);
+        assert_eq!(show(&["Kappa"], None, " CAT "), ["# Found", "catJAM annCat"]);
+        assert_eq!(show(&[], Some(Provider::SevenTv), "cat"), ["# Found", "annCat"]);
+        assert!(show(&[], None, "zzz").is_empty());
     }
 }

@@ -60,6 +60,15 @@ impl Emote {
     }
 }
 
+/// Twitch emotes the user may send, from one channel or from Twitch itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EmoteSet {
+    /// The channel's ID and name. Empty for the ones everybody has.
+    pub owner_id: String,
+    pub owner: String,
+    pub emotes: Vec<Arc<Emote>>,
+}
+
 /// Exact, case-sensitive emote name lookup, the way third-party providers match.
 #[derive(Clone, Debug, Default)]
 pub struct EmoteIndex {

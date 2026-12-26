@@ -1,54 +1,169 @@
-//! Who is this? What they wrote here, from the local logs, and mod actions.
+//! Who is this? What Twitch knows about them, what they wrote here, and mod actions.
 
 use crate::{
-    hub::{Hub, human},
+    hub::{Channel, Hub, HubEvent, human},
+    pane::{ChatPane, emote_preview},
     row::local,
+    theme::readable,
     ui::{self, Look},
 };
 use chat_core::{
-    helix::ModAction,
+    Command,
+    auth::WHISPERS,
+    badges::Badge,
+    helix::{ModAction, Person},
     logs::{self, LogEntry, Query, UserStats},
-    message::User,
+    message::{Token, User, tokenize},
 };
 use gpui::{
-    Context, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, RenderImage, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_component::tooltip::Tooltip;
+use std::{sync::Arc, time::Duration};
+
+/// How many messages are listed.
+const LISTED: usize = 100;
+/// The logs are written in batches, so what just happened takes a moment.
+const LOGGED: Duration = Duration::from_millis(1500);
+const PICTURE: f32 = 48.;
+const DAY_MS: i64 = 86_400_000;
+/// An account this young stands out.
+const NEW_ACCOUNT_DAYS: i64 = 7;
 
 pub struct Close;
 
+#[derive(Clone, Debug, PartialEq)]
+struct Written {
+    at_ms: i64,
+    text: String,
+    tokens: Vec<Token>,
+    deleted: bool,
+}
+
 pub struct UserCard {
     pub user: User,
-    channel: String,
-    channel_id: Option<String>,
+    channel: Entity<Channel>,
+    pane: WeakEntity<ChatPane>,
+    color: Option<u32>,
+    badges: Vec<Badge>,
+    person: Option<Person>,
+    picture: Option<Arc<RenderImage>>,
+    /// From the logs.
     loaded: Option<(UserStats, Vec<LogEntry>)>,
+    /// From the chat and the logs, newest first.
+    written: Vec<Written>,
+    /// How many of their messages are in the chat, and how many of those were removed.
+    in_chat: (usize, usize),
+    reloading: bool,
     confirm_ban: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<Close> for UserCard {}
 
+/// "3 years", "5 months" or "2 days".
+fn age(ms: i64) -> String {
+    let days = (ms / DAY_MS).max(0);
+    let (n, unit) = match days {
+        0 => return "less than a day".into(),
+        1..=59 => (days, "day"),
+        60..=729 => (days / 30, "month"),
+        _ => (days * 100 / 36_525, "year"),
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
 impl UserCard {
     pub fn new(
         user: User,
-        channel: String,
-        channel_id: Option<String>,
+        channel: Entity<Channel>,
+        pane: WeakEntity<ChatPane>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let hub = Hub::global(cx);
+        let subscriptions = vec![
+            cx.observe(&channel, |this, _, cx| this.chat_changed(cx)),
+            cx.subscribe(&hub, |this, _, event, cx| {
+                let HubEvent::Person { login, channel, person, picture } = event else { return };
+                if *login != this.user.login || *channel != this.channel.read(cx).login {
+                    return;
+                }
+                // People who haven't written here are only known by login.
+                if this.user.id.is_empty() {
+                    this.user.id = person.id.clone();
+                    this.user.name = person.name.clone();
+                }
+                this.person = Some(person.clone());
+                let old = std::mem::replace(&mut this.picture, picture.clone());
+                old.into_iter().for_each(|image| cx.drop_image(image, None));
+                cx.notify();
+            }),
+            cx.on_release(|this, cx| {
+                this.picture.take().into_iter().for_each(|image| cx.drop_image(image, None));
+            }),
+        ];
+        let (login, id) = channel.read_with(cx, |c, _| (c.login.clone(), c.id.clone()));
+        let ask = Command::LoadPerson { login: user.login.clone(), channel: login, channel_id: id };
+        hub.read(cx).command(ask);
+        let mut this = Self {
+            user,
+            channel,
+            pane,
+            color: None,
+            badges: Vec::new(),
+            person: None,
+            picture: None,
+            loaded: None,
+            written: Vec::new(),
+            in_chat: (0, 0),
+            reloading: false,
+            confirm_ban: false,
+            _subscriptions: subscriptions,
+        };
+        this.read_logs(Duration::ZERO, cx);
+        this.chat_changed(cx);
+        this
+    }
+
+    #[cfg(test)]
+    pub fn texts(&self) -> Vec<String> {
+        self.written.iter().map(|w| w.text.clone()).collect()
+    }
+
+    #[cfg(test)]
+    pub fn knows_age(&self) -> bool {
+        self.person.as_ref().is_some_and(|p| p.created_ms.is_some())
+    }
+
+    fn read_logs(&mut self, wait: Duration, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.reloading, true) {
+            return;
+        }
         let path = Hub::global(cx).read(cx).paths.logs.clone();
-        let (login, room) = (user.login.clone(), channel.clone());
-        let task = cx.background_executor().spawn(async move {
-            let query = Query {
-                channel: Some(room.clone()),
-                user: Some(login.clone()),
-                limit: 100,
-                ..Default::default()
-            };
-            let stats = logs::user_stats(&path, &room, &login).unwrap_or_default();
-            (stats, logs::search(&path, &query).unwrap_or_default())
-        });
+        let (login, room) = (self.user.login.clone(), self.channel.read(cx).login.clone());
         cx.spawn(async move |this, cx| {
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+                // Whatever happens from here on needs another look.
+                this.update(cx, |this, _| this.reloading = false).ok();
+            }
+            let task = cx.background_executor().spawn(async move {
+                let query = Query {
+                    channel: Some(room.clone()),
+                    user: Some(login.clone()),
+                    limit: LISTED,
+                    ..Default::default()
+                };
+                let stats = logs::user_stats(&path, &room, &login).unwrap_or_default();
+                (stats, logs::search(&path, &query).unwrap_or_default())
+            });
             let loaded = task.await;
             this.update(cx, |this, cx| {
+                if wait.is_zero() {
+                    this.reloading = false;
+                }
                 // People met only in the logs have their ID there.
                 if this.user.id.is_empty()
                     && let Some(entry) = loaded.1.first()
@@ -57,21 +172,91 @@ impl UserCard {
                     this.user.name = entry.name.clone();
                 }
                 this.loaded = Some(loaded);
-                cx.notify();
+                this.list(cx);
             })
         })
         .detach();
-        Self { user, channel, channel_id, loaded: None, confirm_ban: false }
     }
 
-    fn act(&mut self, action: ModAction, label: String, cx: &mut Context<Self>) {
-        let (channel, id) = (self.channel.clone(), self.channel_id.clone());
-        Hub::global(cx).update(cx, |hub, _| hub.moderate(&channel, id, action, label));
-        self.confirm_ban = false;
+    fn chat_changed(&mut self, cx: &mut Context<Self>) {
+        let theirs = {
+            let channel = self.channel.read(cx);
+            let mut theirs = (0, 0);
+            for row in channel.log.iter() {
+                if row.message.borrow().user.login == self.user.login {
+                    theirs.0 += 1;
+                    theirs.1 += usize::from(row.deleted.get());
+                }
+            }
+            theirs
+        };
+        if theirs != self.in_chat {
+            self.in_chat = theirs;
+            self.list(cx);
+            self.read_logs(LOGGED, cx);
+        }
+    }
+
+    /// Puts together what is in the chat and what was logged before.
+    fn list(&mut self, cx: &mut Context<Self>) {
+        let channel = self.channel.read(cx);
+        let mine = &Hub::global(cx).read(cx).user_emotes;
+        let mut written = Vec::new();
+        let mut newest = None;
+        for row in channel.log.iter().rev() {
+            let message = row.message.borrow();
+            if message.user.login != self.user.login {
+                continue;
+            }
+            newest.get_or_insert_with(|| (message.color, message.badges.clone()));
+            if !message.text.is_empty() && written.len() < LISTED {
+                written.push(Written {
+                    at_ms: message.at_ms,
+                    text: message.text.clone(),
+                    tokens: message.tokens.clone(),
+                    deleted: row.deleted.get(),
+                });
+            }
+        }
+        for entry in self.loaded.iter().flat_map(|(_, entries)| entries) {
+            if written.iter().any(|w| w.at_ms == entry.at_ms && w.text == entry.text) {
+                continue;
+            }
+            let find = |word: &str| {
+                let mine = || {
+                    mine.iter().chain(&channel.follower_emotes).find(|e| e.name == word).cloned()
+                };
+                channel.emotes.get(word).or_else(mine)
+            };
+            written.push(Written {
+                at_ms: entry.at_ms,
+                text: entry.text.clone(),
+                tokens: tokenize(&entry.text, &[], find),
+                deleted: entry.deleted,
+            });
+        }
+        written.sort_by_key(|w| std::cmp::Reverse(w.at_ms));
+        written.truncate(LISTED);
+        self.written = written;
+        if let Some((color, badges)) = newest {
+            (self.color, self.badges) = (Some(color), badges);
+        }
         cx.notify();
     }
 
-    fn actions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn act(&mut self, action: ModAction, label: String, cx: &mut Context<Self>) {
+        let (channel, id) = self.channel.read_with(cx, |c, _| (c.login.clone(), c.id.clone()));
+        Hub::global(cx).update(cx, |hub, _| hub.moderate(&channel, id, action, label));
+        self.confirm_ban = false;
+        self.read_logs(LOGGED, cx);
+        cx.notify();
+    }
+
+    /// To time them out, and to ban them.
+    fn actions(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> (impl IntoElement + use<>, impl IntoElement + use<>) {
         let p = ui::palette(cx);
         let settings = Hub::global(cx).read(cx).settings.moderation.clone();
         let (id, name) = (self.user.id.clone(), self.user.name.clone());
@@ -108,7 +293,170 @@ impl UserCard {
                 this.act(action, format!("Unbanned {name}"), cx);
             },
         ));
-        div().flex().flex_wrap().gap(px(5.)).children(timeouts).child(ban).child(unban)
+        let timeouts = div()
+            .debug_selector(|| "card-mod".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(5.))
+            .child(div().pr(px(4.)).text_size(px(12.)).text_color(p.dim).child("Time out"))
+            .children(timeouts);
+        (timeouts, div().flex().gap(px(5.)).child(ban).child(unban))
+    }
+
+    fn picture(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = ui::palette(cx);
+        let color = self.color.map_or(p.dim, |color| readable(color, &p));
+        let letter = self.user.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+        div()
+            .flex_none()
+            .size(px(PICTURE))
+            .rounded_full()
+            .bg(p.raised)
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|d| match self.picture.clone() {
+                Some(image) => d.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            let round = px(PICTURE / 2.).into();
+                            window.paint_image(bounds, bounds, round, image, 0, false).ok();
+                        },
+                    )
+                    .size_full(),
+                ),
+                None => d
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(color)
+                    .child(letter),
+            })
+    }
+
+    /// Their name, badges, and what Twitch knows.
+    fn about(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = ui::palette(cx);
+        let color = self.color.map_or(p.text, |color| readable(color, &p));
+        let images = Hub::global(cx).read(cx).images.clone();
+        let art = self.channel.read(cx).badges.clone();
+        let badges = self.badges.iter().filter_map(|b| art.get(b).cloned()).enumerate();
+        let badges = badges.map(|(ix, art)| {
+            let (images, title) = (images.clone(), art.title.clone());
+            div()
+                .id(("card-badge", ix))
+                .flex_none()
+                .size(px(18.))
+                .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                .child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            let height = f32::from(bounds.size.height) * window.scale_factor();
+                            let picture = images.borrow_mut().badge(&art, height.ceil() as u32);
+                            if let Some(picture) = picture {
+                                let image = picture.image.clone();
+                                let round = px(2.).into();
+                                window.paint_image(bounds, bounds, round, image, 0, false).ok();
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+        });
+        let badges: Vec<_> = badges.collect();
+        let now = chat_core::now_ms();
+        let day = |ms| local(ms, "%-d %b %Y");
+        let made = self.person.as_ref().and_then(|person| person.created_ms).map(|at| {
+            let young = now - at < NEW_ACCOUNT_DAYS * DAY_MS;
+            div()
+                .when(young, |d| d.text_color(p.warning).font_weight(FontWeight::BOLD))
+                .child(format!("Joined {}, {} ago", day(at), age(now - at)))
+        });
+        let follows = self.person.as_ref().and_then(|person| person.follows).map(|at| match at {
+            Some(at) => format!("Follows since {}", day(at)),
+            None => "Doesn't follow this channel".into(),
+        });
+        let name = self.user.name.clone();
+        let other = !name.eq_ignore_ascii_case(&self.user.login);
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .text_size(px(12.))
+            .text_color(p.dim)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(color)
+                            .child(name),
+                    )
+                    .children(badges),
+            )
+            .when(other, |d| d.child(self.user.login.clone()))
+            .children(made)
+            .children(follows)
+    }
+
+    /// Writing to them.
+    fn contact(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = ui::palette(cx);
+        let can_whisper = Hub::global(cx).read(cx).account().is_some_and(|a| a.can(WHISPERS));
+        let write = |id: &'static str, label: &'static str, whisper: bool| {
+            let (pane, user) = (self.pane.clone(), self.user.clone());
+            ui::button(id, label, Look::Plain, &p).debug_selector(move || id.into()).on_click(
+                move |_, window, cx| {
+                    pane.update(cx, |pane, cx| pane.write_to(&user, whisper, window, cx)).ok();
+                },
+            )
+        };
+        div()
+            .flex()
+            .gap(px(5.))
+            .child(write("card-mention", "Mention", false))
+            .when(can_whisper, |d| d.child(write("card-whisper", "Whisper", true)))
+    }
+
+    fn message(&self, written: &Written, today: &str, cx: &Context<Self>) -> AnyElement {
+        let p = ui::palette(cx);
+        let images = Hub::global(cx).read(cx).images.clone();
+        let same_day = local(written.at_ms, "%F") == today;
+        let time = local(written.at_ms, if same_day { "%H:%M" } else { "%-d %b %H:%M" });
+        let text = div().flex_1().min_w(px(0.));
+        let text = if written.tokens.iter().any(|t| matches!(t, Token::Emote(_))) {
+            let word = |word: &str| div().child(word.to_owned()).into_any_element();
+            let parts = written.tokens.iter().flat_map(|token| match token {
+                Token::Emote(emote) => {
+                    vec![emote_preview(emote.clone(), images.clone()).into_any_element()]
+                }
+                Token::Text(text) => text.split(' ').map(word).collect(),
+                Token::Link(url) => vec![word(url)],
+                Token::Mention(name) => vec![word(&format!("@{name}"))],
+            });
+            text.flex().flex_wrap().items_center().gap_x(px(4.)).children(parts)
+        } else {
+            text.child(written.text.clone())
+        };
+        div()
+            .flex()
+            .gap(px(8.))
+            .py(px(3.))
+            .text_size(px(12.5))
+            .when(written.deleted, |d| d.opacity(0.55).line_through())
+            .child(div().flex_none().text_color(p.dim).child(time))
+            .child(text)
+            .into_any_element()
     }
 }
 
@@ -116,17 +464,25 @@ impl Render for UserCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = ui::palette(cx);
         let hub = Hub::global(cx);
-        let can_moderate = hub.read(cx).can_moderate(&self.channel) && !self.user.id.is_empty();
-        let logging = hub.read(cx).settings.logs_channel(&self.channel);
-        let login = self.user.login.clone();
-        let stat = |value: String, label: &'static str| {
+        let (login, room) = (self.user.login.clone(), self.channel.read(cx).login.clone());
+        let logging = hub.read(cx).settings.logs_channel(&room);
+        let (hides, streaming) = (hub.read(cx).hides(&login), hub.read(cx).streaming());
+        let signed_in = hub.read(cx).account().is_some();
+        let me = hub.read(cx).account().is_some_and(|a| a.login == login);
+        // Nobody can time out or ban the streamer.
+        let can_moderate =
+            hub.read(cx).can_moderate(&room) && !self.user.id.is_empty() && !me && login != room;
+        let stat = |value: u64, label: &'static str| {
             div()
                 .flex_1()
-                .child(div().font_weight(FontWeight::BOLD).child(value))
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .when(value == 0, |d| d.text_color(p.dim))
+                        .child(value.to_string()),
+                )
                 .child(div().text_size(px(11.)).text_color(p.dim).child(label))
         };
-        let (hides, streaming) = (hub.read(cx).hides(&login), hub.read(cx).streaming());
-        let me = hub.read(cx).account().is_some_and(|a| a.login == login);
         let body = match &self.loaded {
             _ if streaming => ui::empty(
                 "Hidden while you stream",
@@ -134,27 +490,35 @@ impl Render for UserCard {
                 &p,
             ),
             None => ui::empty("Loading…", "", &p),
-            Some((stats, entries)) => {
-                let since = stats.first_seen_ms.map_or("–".into(), |t| local(t, "%-d %b %Y"));
-                let messages = entries.iter().map(|entry| {
+            Some((stats, _)) => {
+                let today = local(chat_core::now_ms(), "%F");
+                let messages: Vec<_> =
+                    self.written.iter().map(|w| self.message(w, &today, cx)).collect();
+                let logged = stats.first_seen_ms.map(|since| {
+                    let since = local(since, "%-d %b %Y");
                     div()
                         .flex()
-                        .gap(px(8.))
-                        .py(px(3.))
-                        .text_size(px(12.5))
-                        .when(entry.deleted, |d| d.opacity(0.55).line_through())
+                        .flex_col()
+                        .gap(px(6.))
                         .child(
                             div()
-                                .flex_none()
-                                .text_color(p.dim)
-                                .child(local(entry.at_ms, "%-d %b %H:%M")),
+                                .flex()
+                                .child(stat(stats.messages, "messages"))
+                                .child(stat(stats.deleted, "removed"))
+                                .child(stat(stats.timeouts, "timeouts"))
+                                .child(stat(stats.bans, "bans")),
                         )
-                        .child(div().flex_1().min_w(px(0.)).child(entry.text.clone()))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(p.dim)
+                                .child(format!("From your own logs since {since}")),
+                        )
                 });
                 let hint = if logging {
                     "Their messages show up here as they write."
                 } else {
-                    "Chat logs are off for this channel."
+                    "Chat logs are off for this channel, so only new messages show up."
                 };
                 div()
                     .flex()
@@ -162,30 +526,17 @@ impl Render for UserCard {
                     .flex_1()
                     .min_h(px(0.))
                     .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .child(stat(stats.messages.to_string(), "messages"))
-                            .child(stat(stats.deleted.to_string(), "removed"))
-                            .child(stat(stats.timeouts.to_string(), "timeouts"))
-                            .child(stat(stats.bans.to_string(), "bans")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(p.dim)
-                            .child(format!("From your own logs since {since}")),
-                    )
+                    .children(logged)
                     .child(
                         div()
                             .id("history")
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_y_scroll()
-                            .children(messages)
-                            .when(entries.is_empty(), |d| {
-                                d.child(ui::empty("Nothing logged yet", hint, &p))
-                            }),
+                            .when(messages.is_empty(), |d| {
+                                d.child(ui::empty("Nothing written yet", hint, &p))
+                            })
+                            .children(messages),
                     )
                     .into_any_element()
             }
@@ -194,7 +545,7 @@ impl Render for UserCard {
             .occlude()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(12.))
             .size_full()
             .p(px(12.))
             .bg(p.surface)
@@ -203,43 +554,66 @@ impl Render for UserCard {
             .rounded(px(10.))
             .shadow_lg()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(self.user.name.clone()),
-                    )
-                    .when(!me, |d| {
-                        let login = login.clone();
-                        let tip =
-                            if hides { "Show their messages again" } else { "Hide their messages" };
-                        d.child(
-                            ui::icon_button("hide", "eye-off", tip, &p)
-                                .when(hides, |b| b.bg(p.raised))
+                div().flex().gap(px(10.)).child(self.picture(cx)).child(self.about(cx)).child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .when(!me, |d| {
+                            let login = login.clone();
+                            let tip = if hides {
+                                "Show their messages again"
+                            } else {
+                                "Hide their messages"
+                            };
+                            d.child(
+                                ui::icon_button("hide", "eye-off", tip, &p)
+                                    .when(hides, |b| b.bg(p.raised))
+                                    .on_click(move |_, _, cx| {
+                                        Hub::global(cx)
+                                            .update(cx, |hub, cx| hub.hide(&login, !hides, cx));
+                                    }),
+                            )
+                        })
+                        .child(
+                            ui::icon_button("profile", "external-link", "Open on Twitch", &p)
                                 .on_click(move |_, _, cx| {
-                                    Hub::global(cx)
-                                        .update(cx, |hub, cx| hub.hide(&login, !hides, cx));
+                                    cx.open_url(&format!("https://www.twitch.tv/{login}"));
                                 }),
                         )
-                    })
-                    .child(
-                        ui::icon_button("profile", "external-link", "Open on Twitch", &p).on_click(
-                            move |_, _, cx| cx.open_url(&format!("https://www.twitch.tv/{login}")),
+                        .child(
+                            ui::icon_button("close-card", "x", "Close", &p)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
                         ),
-                    )
-                    .child(
-                        ui::icon_button("close-card", "x", "Close", &p)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
-                    ),
+                ),
             )
-            .when(can_moderate, |d| d.child(self.actions(cx)))
+            .when(signed_in && !me, |d| {
+                let (timeouts, bans) = can_moderate.then(|| self.actions(cx)).unzip();
+                let line = div().flex().justify_between().child(self.contact(cx)).children(bans);
+                d.child(line).children(timeouts)
+            })
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_ages() {
+        let ages = [0, 1, 6, 59, 60, 729, 731, 3_000].map(|days| age(days * DAY_MS));
+        assert_eq!(
+            ages,
+            [
+                "less than a day",
+                "1 day",
+                "6 days",
+                "59 days",
+                "2 months",
+                "24 months",
+                "2 years",
+                "8 years"
+            ]
+        );
     }
 }

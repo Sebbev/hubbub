@@ -1,7 +1,8 @@
 //! The parts of the Twitch API the app uses.
 
 use crate::{
-    auth::Session,
+    Emote, EmoteSet,
+    auth::{FOLLOWERS, Session},
     badges::BadgeIndex,
     rules::Rules,
     vote::{Ending, NewVote, Vote, VoteKind},
@@ -213,6 +214,47 @@ pub struct UnbanRequest {
     pub login: String,
     pub name: String,
     pub text: String,
+}
+
+/// What Twitch tells about anyone.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    /// Where their picture is.
+    pub picture: String,
+    pub created_ms: Option<i64>,
+    /// Since when they follow the channel, or `Some(None)` if they don't.
+    pub follows: Option<Option<i64>>,
+}
+
+fn when(value: &Value, key: &str) -> Option<i64> {
+    let time = chrono::DateTime::parse_from_rfc3339(value[key].as_str()?).ok()?;
+    Some(time.timestamp_millis())
+}
+
+fn emote(value: &Value) -> Arc<Emote> {
+    Arc::new(Emote::twitch(&string(value, "id"), &string(value, "name")))
+}
+
+fn for_followers(emote: &Value) -> bool {
+    emote["emote_type"] == "follower"
+}
+
+fn emote_sets(list: &[Value]) -> Vec<EmoteSet> {
+    let mut sets: Vec<EmoteSet> = Vec::new();
+    for value in list.iter().filter(|e| !for_followers(e)) {
+        // Twitch's own have an owner too in some answers, which is no channel.
+        let owner_id = string(value, "owner_id");
+        let everyone = matches!(string(value, "emote_type").as_str(), "globals" | "smilies");
+        let owner_id = if everyone || owner_id == "0" { String::new() } else { owner_id };
+        let at = sets.iter().position(|s| s.owner_id == owner_id).unwrap_or_else(|| {
+            sets.push(EmoteSet { owner_id, ..Default::default() });
+            sets.len() - 1
+        });
+        sets[at].emotes.push(emote(value));
+    }
+    sets
 }
 
 fn string(value: &Value, key: &str) -> String {
@@ -547,6 +589,27 @@ impl Helix {
         Ok(shown)
     }
 
+    /// Who someone is, and since when they follow this channel, if the user may
+    /// know that.
+    pub async fn person(&self, login: &str, channel_id: Option<&str>) -> Result<Person> {
+        let found = self.call(Method::GET, "users", &[("login", login)], None).await?;
+        let user = &found["data"][0];
+        let id = string(user, "id");
+        if id.is_empty() {
+            bail!("There is nobody called {login}");
+        }
+        let mut follows = None;
+        if let Some(channel) = channel_id.filter(|_| self.session.account.can(FOLLOWERS)) {
+            let query = [("broadcaster_id", channel), ("user_id", &id)];
+            // Refused in channels the user doesn't moderate.
+            if let Ok(answer) = self.call(Method::GET, "channels/followers", &query, None).await {
+                follows = Some(when(&answer["data"][0], "followed_at"));
+            }
+        }
+        let (name, picture) = (string(user, "display_name"), string(user, "profile_image_url"));
+        Ok(Person { id, name, picture, created_ms: when(user, "created_at"), follows })
+    }
+
     /// Someone's ID, and their name as they write it.
     async fn find_user(&self, login: &str) -> Result<(String, String)> {
         let found = self.call(Method::GET, "users", &[("login", login)], None).await?;
@@ -626,14 +689,35 @@ impl Helix {
         Ok(BadgeIndex::parse(&answer))
     }
 
-    /// First-party emotes the user may send, for autocomplete.
-    pub async fn user_emotes(&self) -> Result<Vec<crate::Emote>> {
+    /// The Twitch emotes the user may send everywhere, by the channel they come
+    /// from. Those for followers are not among them.
+    pub async fn user_emotes(&self) -> Result<Vec<EmoteSet>> {
         let me = self.session.account.id.clone();
         let list = self.pages("chat/emotes/user", &[("user_id", &me)]).await?;
-        Ok(list
-            .iter()
-            .map(|e| crate::Emote::twitch(&string(e, "id"), &string(e, "name")))
-            .collect())
+        let mut sets = emote_sets(&list);
+        let owners: Vec<_> =
+            sets.iter().map(|s| s.owner_id.clone()).filter(|id| !id.is_empty()).collect();
+        for ids in owners.chunks(100) {
+            let query: Vec<_> = ids.iter().map(|id| ("id", id.as_str())).collect();
+            // Without their names the emotes still work.
+            let Ok(found) = self.call(Method::GET, "users", &query, None).await else { break };
+            for user in found["data"].as_array().into_iter().flatten() {
+                let id = string(user, "id");
+                if let Some(set) = sets.iter_mut().find(|s| s.owner_id == id) {
+                    set.owner = string(user, "display_name");
+                }
+            }
+        }
+        sets.sort_by_cached_key(|s| (s.owner_id.is_empty(), s.owner.to_lowercase()));
+        Ok(sets)
+    }
+
+    /// What the user may send in this channel only, because they follow it.
+    pub async fn follower_emotes(&self, channel_id: &str) -> Result<Vec<Arc<Emote>>> {
+        let query = [("user_id", &*self.session.account.id), ("broadcaster_id", channel_id)];
+        let answer = self.call(Method::GET, "chat/emotes/user", &query, None).await?;
+        let list = answer["data"].as_array().cloned().unwrap_or_default();
+        Ok(list.iter().filter(|e| for_followers(e)).map(emote).collect())
     }
 
     pub async fn subscribe(
@@ -685,5 +769,27 @@ pub fn unban_request(value: &Value, channel: Channel) -> UnbanRequest {
         login: string(value, "user_login"),
         name: string(value, "user_name"),
         text: string(value, "text"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sorts_emotes_by_where_they_come_from() {
+        let one = |name: &str, kind: &str, owner: &str| json!({"id": name, "name": name, "emote_type": kind, "owner_id": owner});
+        let sets = emote_sets(&[
+            one("Kappa", "globals", "0"),
+            one("annHi", "subscriptions", "7"),
+            one("annFollow", "follower", "7"),
+            one("LUL", "globals", ""),
+            one("annBits", "bitstier", "7"),
+        ]);
+        let sets: Vec<_> = sets
+            .iter()
+            .map(|s| (&*s.owner_id, s.emotes.iter().map(|e| &*e.name).collect::<Vec<_>>()))
+            .collect();
+        assert_eq!(sets, [("", vec!["Kappa", "LUL"]), ("7", vec!["annHi", "annBits"])]);
     }
 }
