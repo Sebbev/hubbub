@@ -336,6 +336,40 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         assert_eq!((account.login.as_str(), account.can_moderate()), ("me", true));
         assert_eq!(store.load().unwrap(), Tokens { access: "good".into(), refresh: "next".into() });
 
+        // The mod queue: a request from while we were away, and a live hold.
+        // The request takes as long as all subscriptions do, so it can come at any point
+        // among the others.
+        let (mut news, mut whisper) = (Vec::new(), None);
+        until(&mut rx, |e| {
+            match e {
+                Event::ModQueue(event) => news.push(event),
+                Event::Whisper { from, text } => whisper = Some((from.name, text)),
+                _ => {}
+            }
+            let last =
+                |e: &ModEvent| matches!(e, ModEvent::Activity(a) if a.what == What::Followed);
+            let asked = |e: &ModEvent| matches!(e, ModEvent::UnbanRequested(_));
+            (news.iter().any(last) && news.iter().any(asked)).then_some(())
+        })
+        .await;
+        let (mut held, mut request) = (None, None);
+        let (mut sent, mut vote, mut came) = (None, None, Vec::new());
+        for event in news {
+            match event {
+                ModEvent::Held(h) => held = Some(h),
+                ModEvent::UnbanRequested(r) => request = Some(r),
+                ModEvent::RaidSent { to, viewers } => sent = Some((to, viewers)),
+                ModEvent::Vote(v) => vote = Some((v.state, v.total())),
+                ModEvent::Activity(a) => came.push((a.user.name, a.what)),
+                _ => {}
+            }
+        }
+        assert_eq!(whisper, Some(("Eve".into(), "psst".into())));
+        assert_eq!(sent, Some(("Eve".into(), 4)));
+        assert_eq!(vote, Some((VoteState::Over, 5)));
+        assert_eq!(came[0], ("X".into(), What::Raided { viewers: 4 }));
+        assert_eq!(came[1], ("Eve".into(), What::Followed));
+
         for (list, expected) in
             [(LiveList::Followed, vec!["ann", "bob"]), (LiveList::Popular, vec!["big"])]
         {
@@ -363,53 +397,6 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         let votes = mine.votes.unwrap();
         assert_eq!((votes.len(), votes[0].kind, votes[0].total()), (1, VoteKind::Poll, 2));
         assert_eq!(mine.ads, Some(Ads { next_at: 1_700_000_000, length: 60, snoozes: 2 }));
-
-        // The mod queue: a request from while we were away, and a live hold.
-        let (mut held, mut request) = (None, None);
-        while held.is_none() || request.is_none() {
-            until(&mut rx, |e| match e {
-                Event::ModQueue(ModEvent::Held(h)) => {
-                    held = Some(h);
-                    Some(())
-                }
-                Event::ModQueue(ModEvent::UnbanRequested(r)) => {
-                    request = Some(r);
-                    Some(())
-                }
-                _ => None,
-            })
-            .await;
-        }
-        let whisper = until(&mut rx, |e| match e {
-            Event::Whisper { from, text } => Some((from.name, text)),
-            _ => None,
-        })
-        .await;
-        assert_eq!(whisper, ("Eve".into(), "psst".into()));
-        let sent = until(&mut rx, |e| match e {
-            Event::ModQueue(ModEvent::RaidSent { to, viewers }) => Some((to, viewers)),
-            _ => None,
-        })
-        .await;
-        assert_eq!(sent, ("Eve".into(), 4));
-        let came = until(&mut rx, |e| match e {
-            Event::ModQueue(ModEvent::Activity(a)) => Some(a.what),
-            _ => None,
-        })
-        .await;
-        assert_eq!(came, What::Raided { viewers: 4 });
-        let vote = until(&mut rx, |e| match e {
-            Event::ModQueue(ModEvent::Vote(vote)) => Some(vote),
-            _ => None,
-        })
-        .await;
-        assert_eq!((vote.state, vote.total()), (VoteState::Over, 5));
-        let follow = until(&mut rx, |e| match e {
-            Event::ModQueue(ModEvent::Activity(a)) => Some(a),
-            _ => None,
-        })
-        .await;
-        assert_eq!((follow.user.name.as_str(), &follow.what), ("Eve", &What::Followed));
 
         engine.send(Command::FindCategories("che ss".into()));
         let found = until(&mut rx, |e| match e {
