@@ -63,6 +63,9 @@
 	}
 
 	let logs: Line[][] = $state.raw(channels.map(() => Array.from({ length: 18 }, line)));
+	// The height of the lines that are gone from the top of each chat.
+	let gone: number[] = $state.raw(channels.map(() => 0));
+	let live = $state(false);
 	let theme = $state<keyof typeof themes>('Dark');
 	let rate = $state(4);
 	let playing = $state(false);
@@ -79,17 +82,39 @@
 		);
 	});
 
-	function add(channel: number, ...lines: Line[]) {
-		logs = logs.map((log, i) => (i === channel ? [...log, ...lines].slice(-KEEP) : log));
+	// Browsers count lines that get pushed up as the page jumping around, but not scrolling.
+	// So the chats scroll, and lines that go away leave an empty space of the same height.
+	function add(fresh: Line[][]) {
+		const lists = box.querySelectorAll('ul');
+		gone = gone.map((space, i) => {
+			const lines = lists[i].children;
+			const extra = Math.min(logs[i].length + fresh[i].length - KEEP, lines.length);
+			if (extra <= 0) return space;
+			const top = lines[0].getBoundingClientRect().top;
+			const height = lines[extra - 1].getBoundingClientRect().bottom - top;
+			// Browsers have a limit for how tall something can be, so start over long before it.
+			return space > 1e7 ? 0 : space + height;
+		});
+		logs = logs.map((log, i) => (fresh[i].length ? [...log, ...fresh[i]].slice(-KEEP) : log));
 	}
 
+	function toNewest() {
+		for (const log of box.querySelectorAll('.log')) log.scrollTop = log.scrollHeight;
+	}
+
+	$effect(() => {
+		if (live && logs) toNewest();
+	});
+
 	onMount(() => {
+		live = true;
 		playing = !matchMedia('(prefers-reduced-motion: reduce)').matches;
 		const watcher = new IntersectionObserver(([entry]) => (onScreen = entry.isIntersecting));
 		watcher.observe(box);
 		const sizes = new ResizeObserver(() => {
 			const all = [...box.querySelectorAll('section')];
 			shown = all.filter((chat) => chat.offsetWidth > 0).length;
+			if (live) toNewest();
 		});
 		sizes.observe(box);
 		return () => {
@@ -109,12 +134,17 @@
 			if (owed >= 1) {
 				const fresh: Line[][] = channels.map(() => []);
 				for (; owed >= 1; owed--) fresh[Math.floor(Math.random() * shown)].push(line());
-				logs = logs.map((log, i) => (fresh[i].length ? [...log, ...fresh[i]].slice(-KEEP) : log));
+				add(fresh);
 			}
 			frame = requestAnimationFrame(step);
 		});
 		return () => cancelAnimationFrame(frame);
 	});
+
+	/** Adds a line to the first chat, the one with a box to write in. */
+	function say(message: Line) {
+		add(channels.map((_, i) => (i === 0 ? [message] : [])));
+	}
 
 	function send(event: SubmitEvent) {
 		event.preventDefault();
@@ -122,8 +152,10 @@
 		if (!text) return;
 		draft = '';
 		track('demo-message');
-		add(0, { id: next++, name: 'you', color: 'var(--accent)', text });
-		setTimeout(() => add(0, { ...line(), text: '@you haha, true', mention: true }), 900);
+		say({ id: next++, name: 'you', color: 'var(--accent)', text });
+		setTimeout(() => {
+			if (box) say({ ...line(), text: '@you haha, true', mention: true });
+		}, 900);
 	}
 </script>
 
@@ -133,8 +165,8 @@
 			{#each channels as channel, i (channel)}
 				<section aria-label="Example chat {channel}">
 					<p class="name">{channel}</p>
-					<div class="log">
-						<ul>
+					<div class={['log', { live }]}>
+						<ul style:padding-top="calc(0.4rem + {gone[i]}px)">
 							{#each logs[i] as line (line.id)}
 								<li class={{ mention: line.mention }}>
 									<b style:color={line.color}>{line.name}:</b>
@@ -239,6 +271,12 @@
 		margin: 0;
 		padding: 0.4rem 0;
 		list-style: none;
+	}
+	.live {
+		overflow-anchor: none;
+	}
+	.live ul {
+		position: static;
 	}
 	li {
 		padding: 0.12rem 0.9rem;
