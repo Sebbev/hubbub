@@ -40,7 +40,7 @@
 
 <Seo
 	title="Moderate Twitch chat with keyboard shortcuts | Hubbub"
-	description="Time out, ban, remove messages and clear the AutoMod queue without the mouse. Every moderation shortcut and chat command in Hubbub, for Windows and Mac."
+	description="Time out, ban, remove messages and clear the AutoMod queue without the mouse. Every moderation shortcut and chat command in Hubbub, a desktop chat app."
 />
 
 {#snippet keys(text: string)}

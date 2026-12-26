@@ -1,6 +1,8 @@
 <script lang="ts">
 	import ChatDemo from '#lib/ChatDemo.svelte';
 	import Seo from '#lib/Seo.svelte';
+	import { downloads, systems } from '#lib/site.js';
+	import { track } from '#lib/track.js';
 
 	const asked = [
 		[
@@ -49,8 +51,8 @@
 </script>
 
 <Seo
-	title="Hubbub: a Twitch chat app for Windows and Mac"
-	description="Keep many Twitch chats open side by side, catch every mention and moderate from the keyboard. A fast chat app for Windows and Mac, with 7TV, BTTV and FFZ."
+	title="Hubbub: a Twitch chat app for {systems}"
+	description="Keep many Twitch chats open side by side, catch every mention and moderate from the keyboard. A fast chat app for {systems}, with 7TV, BTTV and FFZ."
 	app
 />
 
@@ -58,10 +60,17 @@
 	<section class="hero">
 		<div class="intro">
 			<h1>All your Twitch chats, side by side</h1>
-			<p>
-				Hubbub is a chat app for Windows and Mac. Open as many channels as you like and it keeps up,
-				even when everyone talks at once. Turn chat up and see.
-			</p>
+			<div>
+				<p>
+					Hubbub is a chat app for {systems}. Open as many channels as you like and it keeps up,
+					even when everyone talks at once. Turn chat up and see.
+				</p>
+				{#if downloads.windows}
+					<a class="button" href="#get" onclick={() => track('get-it', { from: 'intro' })}>
+						Get it for {systems}
+					</a>
+				{/if}
+			</div>
 		</div>
 		<ChatDemo />
 		<p class="measured">
@@ -162,6 +171,9 @@
 	}
 	.intro p {
 		font-size: 1.12rem;
+	}
+	.intro .button {
+		margin-top: 1.2rem;
 	}
 	.measured {
 		max-width: 44rem;

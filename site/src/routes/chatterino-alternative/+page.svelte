@@ -1,10 +1,11 @@
 <script lang="ts">
 	import Article from '#lib/Article.svelte';
 	import Seo from '#lib/Seo.svelte';
+	import { downloads, systems } from '#lib/site.js';
 
 	// Chatterino's column comes from its own site and wiki. Check both when this changes.
 	const rows = [
-		['Runs on', 'Windows and Mac', 'Windows, Mac, Linux and FreeBSD'],
+		['Runs on', systems, 'Windows, Mac, Linux and FreeBSD'],
 		['Several chats in one tab', 'Yes', 'Yes'],
 		['7TV, BTTV and FFZ emotes', 'Yes', 'Yes'],
 		['All mentions in one place', 'Yes', 'Yes'],
@@ -55,7 +56,7 @@
 
 	<h2>Pick Chatterino if</h2>
 	<ul>
-		<li>you're on Linux,</li>
+		<li>you're on {downloads.mac ? 'Linux' : 'a Mac or Linux'},</li>
 		<li>you want plugins, or detailed rules for which messages to show,</li>
 		<li>you want something with years of use behind it.</li>
 	</ul>

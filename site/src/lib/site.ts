@@ -15,10 +15,13 @@ export const downloads: {
 	mac: string | null;
 	linux: string | null;
 } = {
-	windows: null,
+	windows: 'https://github.com/Sebbev/hubbub/releases/download/v0.1.0/HubbubSetup-0.1.0.exe',
 	mac: null,
 	linux: null
 };
+
+/** What it can be downloaded for, as the texts put it. */
+export const systems = downloads.mac ? 'Windows and Mac' : 'Windows';
 
 /** Every page, for the sitemap and the links at the bottom. */
 export const pages = [

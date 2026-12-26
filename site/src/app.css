@@ -57,6 +57,20 @@ a {
 	text-underline-offset: 0.2em;
 }
 
+.button {
+	display: inline-block;
+	padding: 0.8rem 1.5rem;
+	border-radius: 2rem;
+	background: var(--ink);
+	color: var(--cream);
+	font-weight: 600;
+	text-decoration: none;
+}
+
+.button:hover {
+	background: var(--slate);
+}
+
 :focus-visible {
 	outline: 3px solid currentColor;
 	outline-offset: 3px;

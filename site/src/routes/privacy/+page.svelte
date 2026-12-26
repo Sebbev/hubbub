@@ -36,6 +36,10 @@
 			for, and your IP address, as with any website.
 		</li>
 		<li>api.ivr.fi, for pictures of chat badges when you aren't signed in.</li>
+		<li>
+			GitHub, to see if there is a new version, when the app starts and once a day. It sees your IP
+			address, but the app sends nothing about you. You can turn this off under Settings, Updates.
+		</li>
 	</ul>
 
 	<h2>This website</h2>

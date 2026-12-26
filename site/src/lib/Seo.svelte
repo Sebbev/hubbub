@@ -16,7 +16,7 @@
 				name: 'Hubbub',
 				description,
 				applicationCategory: 'CommunicationApplication',
-				operatingSystem: 'Windows, macOS',
+				operatingSystem: downloads.mac ? 'Windows, macOS' : 'Windows',
 				url,
 				image: `${origin}/og.png`,
 				sameAs: code,

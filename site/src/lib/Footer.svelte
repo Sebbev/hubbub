@@ -14,18 +14,21 @@
 				<h2>Get Hubbub</h2>
 				<div class="buttons">
 					{#if downloads.windows}<a
+							class="button"
 							href={downloads.windows}
 							onclick={() => track('download', { system: 'windows' })}
 						>
 							Download for Windows
 						</a>{/if}
 					{#if downloads.mac}<a
+							class="button"
 							href={downloads.mac}
 							onclick={() => track('download', { system: 'mac' })}
 						>
 							Download for Mac
 						</a>{/if}
 					{#if downloads.linux}<a
+							class="button"
 							href={downloads.linux}
 							onclick={() => track('download', { system: 'linux' })}
 						>
@@ -34,8 +37,12 @@
 				</div>
 				{#if downloads.windows}
 					<p>
-						Windows may warn that it doesn't know the installer. Choose More info, then Run anyway.
+						For 64-bit Windows 10 and newer. Windows may warn that it doesn't know the installer.
+						Choose More info, then Run anyway.
 					</p>
+				{/if}
+				{#if !downloads.mac}
+					<p>A Mac version is on its way. Linux will probably follow at some point.</p>
 				{/if}
 			{:else}
 				<h2>Almost ready</h2>
@@ -85,17 +92,8 @@
 		margin-bottom: 1rem;
 	}
 
-	.buttons a {
-		padding: 0.8rem 1.5rem;
-		border-radius: 2rem;
-		background: var(--ink);
-		color: var(--cream);
-		font-weight: 600;
-		text-decoration: none;
-	}
-
-	.buttons a:hover {
-		background: var(--slate);
+	.buttons + p + p {
+		margin-top: 0.6rem;
 	}
 
 	.small {
