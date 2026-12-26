@@ -39,6 +39,8 @@
 		<li>
 			GitHub, to see if there is a new version, when the app starts and once a day. It sees your IP
 			address, but the app sends nothing about you. You can turn this off under Settings, Updates.
+			"Send feedback" opens a public page there with your Hubbub and system versions filled in, and
+			nothing is sent until you press the button on that page.
 		</li>
 	</ul>
 

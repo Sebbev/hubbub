@@ -21,7 +21,7 @@
 			'sannaplays',
 			'#e070d8',
 			'does it have 7TV',
-			"7TV, BetterTTV, FrankerFaceZ and Twitch's own. Type : and two letters and it suggests some."
+			"Yes, and BetterTTV, FrankerFaceZ and Twitch's own. Pick one from the emote menu next to the message field, which starts with the ones you used last. Or type : and two letters and it suggests some."
 		],
 		[
 			'quietfox',
