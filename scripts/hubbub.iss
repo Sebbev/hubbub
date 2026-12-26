@@ -34,6 +34,7 @@ Name: desktop; Description: "Put a shortcut on the desktop"; Flags: unchecked
 Source: "..\target\release\hubbub.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\player.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\target\LICENSES-OTHERS.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; The ID is APP_ID in crates/core/src/lib.rs. It ties notifications and the

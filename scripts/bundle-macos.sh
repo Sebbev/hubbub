@@ -2,8 +2,12 @@
 # Builds target/Hubbub.app. macOS only delivers notifications to apps in a bundle.
 # Signed for this computer only, unless HUBBUB_SIGN names a Developer ID
 # certificate. To share the app, use dmg-macos.sh.
+# Needs cargo-about: cargo install --locked --features cli cargo-about
 set -e
 cd "$(dirname "$0")/.."
+# Fails if a library has a license that about.toml doesn't accept.
+cargo about generate --locked --fail --workspace about.hbs -o target/LICENSES-OTHERS.txt
+cargo run -p chat_core --example licenses -- target/LICENSES-OTHERS.txt
 cargo build --release -p app
 DONE="target/Hubbub.app"
 APP="target/new/Hubbub.app"
@@ -12,6 +16,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp crates/app/assets/logo/hubbub.icns "$APP/Contents/Resources/hubbub.icns"
 cp target/release/hubbub "$APP/Contents/MacOS/hubbub"
 cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
+cp target/LICENSES-OTHERS.txt "$APP/Contents/Resources/LICENSES-OTHERS.txt"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

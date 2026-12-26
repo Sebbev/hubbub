@@ -1,6 +1,8 @@
 # Builds target\HubbubSetup-<version>.exe, which installs Hubbub for one user.
 # Needs Inno Setup: winget install JRSoftware.InnoSetup
 # The installer isn't signed, so Windows warns about it on other computers.
+# Also cargo-about, for the list of licenses:
+#   cargo install --locked --features cli cargo-about
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot\.."
 
@@ -8,6 +10,14 @@ $places = "$env:LOCALAPPDATA\Programs", $env:ProgramFiles, ${env:ProgramFiles(x8
 $compiler = Get-ChildItem ($places | ForEach-Object { "$_\Inno Setup *\ISCC.exe" }) -ErrorAction Ignore |
     Select-Object -Last 1
 if (-not $compiler) { throw 'Inno Setup is missing. Run: winget install JRSoftware.InnoSetup' }
+
+# Fails if a library has a license that about.toml doesn't accept.
+cargo about generate --locked --fail --workspace about.hbs -o target\LICENSES-OTHERS.txt
+if ($LASTEXITCODE) {
+    throw 'The list of licenses could not be made. Is cargo-about there? See the top of this script.'
+}
+cargo run -p chat_core --example licenses -- target\LICENSES-OTHERS.txt
+if ($LASTEXITCODE) { throw 'The list of licenses could not be completed' }
 
 # Messages about crashes name source files, and with them the folders, and so the
 # name, of whoever builds. The last one that fits is used. These flags replace the

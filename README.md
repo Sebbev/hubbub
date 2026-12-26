@@ -62,9 +62,10 @@ A fork should register its own app at <https://dev.twitch.tv/console> (client ty
 
 On Windows, this builds `target\HubbubSetup-<version>.exe`, which installs Hubbub for one
 user without asking for an administrator. It isn't signed, so Windows warns about it on other
-computers. It needs Inno Setup:
+computers. It needs Inno Setup, and cargo-about for the list of licenses:
 
     winget install JRSoftware.InnoSetup
+    cargo install --locked --features cli cargo-about
     .\scripts\bundle-windows.ps1
 
 On a Mac, this builds `target/Hubbub-<version>.dmg`, signed and approved by Apple. The script
