@@ -14,8 +14,11 @@ A native chat app for Twitch, for viewers, moderators and streamers. Written in 
 - **Stream:** change title, category and chat modes, follow what happens in one list, and run
   ads, raids, shoutouts, polls and predictions. Streamer mode hides private things while OBS runs.
 
-It is an early version. There are no downloads yet, so you build it yourself, and Linux
-hasn't been tried.
+**[Download the newest version for Windows](https://github.com/Sebbev/hubbub/releases/latest)**
+
+It is an early version. Windows may warn that the publisher is unknown: choose "More info", then
+"Run anyway". There is no Mac download yet, so there you build it yourself. Linux hasn't been
+tried.
 
 ## Parts
 
