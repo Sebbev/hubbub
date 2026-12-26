@@ -114,6 +114,7 @@ impl LivePanel {
         div()
             .id(("live", ix))
             .debug_selector(move || format!("live-{ix}"))
+            .group("live")
             .flex()
             .items_center()
             .gap(px(8.))
@@ -121,7 +122,7 @@ impl LivePanel {
             .rounded(px(8.))
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .child(self.preview(&stream, cx))
+            .child(self.preview(ix, &stream, cx))
             .child(
                 div()
                     .flex_1()
@@ -153,7 +154,7 @@ impl LivePanel {
     }
 
     /// What the stream shows now, and how many are watching.
-    fn preview(&self, stream: &Stream, cx: &App) -> impl IntoElement + use<> {
+    fn preview(&self, ix: usize, stream: &Stream, cx: &App) -> impl IntoElement + use<> {
         let p = ui::palette(cx);
         let (previews, wanted) = (self.hub.read(cx).previews.clone(), stream.clone());
         let picture = gpui::canvas(
@@ -189,6 +190,33 @@ impl LivePanel {
                     .text_color(gpui::white())
                     .text_size(px(11.))
                     .child(short(stream.viewers)),
+            )
+            .child(self.bell(ix, &stream.login, cx))
+    }
+
+    /// Whether to tell when they go live. Shows itself when it is on.
+    fn bell(&self, ix: usize, login: &str, cx: &App) -> impl IntoElement + use<> {
+        let p = ui::palette(cx);
+        let on = self.hub.read(cx).settings.notify.live.iter().any(|l| l == login);
+        let tip =
+            if on { "Stop telling me when they go live" } else { "Tell me when they go live" };
+        let login = login.to_owned();
+        div()
+            .absolute()
+            .top(px(3.))
+            .right(px(3.))
+            .rounded(px(5.))
+            .bg(gpui::black().opacity(0.7))
+            .debug_selector(move || format!("live-bell-{ix}"))
+            .when(!on, |d| d.opacity(0.).group_hover("live", |s| s.opacity(1.)))
+            .child(
+                ui::icon_button(("live-bell", ix), "bell", tip, &p)
+                    .size(px(22.))
+                    .when(on, |b| b.bg(p.accent.opacity(0.45)))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        Hub::global(cx).update(cx, |hub, cx| hub.tell_when_live(&login, !on, cx));
+                    }),
             )
     }
 

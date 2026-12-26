@@ -15,9 +15,9 @@ use chat_core::{
     badges::BadgeIndex,
     eventsub::{Held, ModEvent},
     helix::{Channel as TwitchChannel, LiveList, ModAction, Stream, UnbanRequest},
-    mentions::in_quiet_hours,
-    message::User,
-    settings::{Appearance, Paths, Workspace},
+    mentions::{Hidden, in_quiet_hours},
+    message::{Kind, User},
+    settings::{Appearance, Paths, StreamerMode, Workspace},
 };
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, EntityId, EventEmitter, Global,
@@ -46,6 +46,7 @@ pub struct Channel {
     pub unread: usize,
     pub mentions: usize,
     pub style: Rc<RowStyle>,
+    hidden: Rc<Hidden>,
 }
 
 /// Only rows near the end keep their shaped text once they scroll by.
@@ -75,7 +76,12 @@ impl Channel {
         let rows: Vec<_> = messages
             .into_iter()
             .enumerate()
-            .map(|(i, m)| Row::new(m, (first + i as u64) % 2 == 1))
+            .map(|(i, m)| {
+                let hide = self.hidden.covers(&m);
+                let row = Row::new(m, (first + i as u64) % 2 == 1);
+                row.hidden.set(hide);
+                row
+            })
             .collect();
         self.dropped += self.log.extend(rows) as u64;
         self.added += count;
@@ -156,6 +162,17 @@ pub enum SignIn {
 struct GlobalHub(Entity<Hub>);
 impl Global for GlobalHub {}
 
+/// A channel whose streams the user wants to hear about.
+struct Air {
+    live: bool,
+    seen: Option<Instant>,
+}
+
+/// A stream that drops out for less than this didn't start anew.
+const SAME_STREAM: Duration = Duration::from_secs(600);
+/// Starts the tag of notifications about whispers. No channel has a colon.
+pub const WHISPER_TAG: &str = "whisper:";
+
 pub struct Hub {
     pub settings: Settings,
     pub paths: Paths,
@@ -176,6 +193,15 @@ pub struct Hub {
     pub live: BTreeMap<LiveList, Vec<Stream>>,
     pub live_problem: Option<String>,
     pub previews: Rc<RefCell<Previews>>,
+    air: HashMap<String, Air>,
+    hidden: Rc<Hidden>,
+    /// Whether a program for streaming runs.
+    broadcasting: bool,
+    was_streaming: bool,
+    /// Who whispered last, by login.
+    pub whispered: Option<String>,
+    /// Whispers that wait for the stream to end.
+    held_whispers: Vec<String>,
     undo: Vec<Undo>,
     /// Queue items decided here that Twitch hasn't confirmed yet.
     resolving: Vec<QueueItem>,
@@ -240,6 +266,12 @@ impl Hub {
                 user_emotes: Vec::new(),
                 live: BTreeMap::new(),
                 live_problem: None,
+                air: HashMap::new(),
+                hidden: Rc::default(),
+                broadcasting: false,
+                was_streaming: false,
+                whispered: None,
+                held_whispers: Vec::new(),
                 undo: Vec::new(),
                 resolving: Vec::new(),
                 viewers: HashMap::new(),
@@ -251,6 +283,8 @@ impl Hub {
                 main_window: None,
                 popouts: HashMap::new(),
             };
+            hub.was_streaming = hub.streaming();
+            hub.update_hidden(cx);
             hub.sync_channels(cx);
             hub
         });
@@ -324,6 +358,8 @@ impl Hub {
         if now.appearance != before.appearance || now.channels != before.channels {
             self.restyle(cx);
         }
+        self.update_hidden(cx);
+        self.update_streaming(cx);
         self.command(Command::Settings(Box::new(self.settings.clone())));
         self.sync_channels(cx);
         cx.notify();
@@ -387,6 +423,115 @@ impl Hub {
             badge_art,
             alternate: a.alternate_rows,
             animation: channel.animation.unwrap_or(a.animation),
+            hide_removed: self.streaming(),
+        }
+    }
+
+    // Hiding
+
+    pub fn hides(&self, login: &str) -> bool {
+        self.settings.hide.users.iter().any(|l| l == login)
+    }
+
+    pub fn hide(&mut self, login: &str, on: bool, cx: &mut Context<Self>) {
+        self.change(cx, |s| {
+            s.hide.users.retain(|l| l != login);
+            if on {
+                s.hide.users.push(login.into());
+            }
+        });
+    }
+
+    fn update_hidden(&mut self, cx: &mut Context<Self>) {
+        let me = self.account().map(|a| a.login.as_str());
+        let hidden = Hidden::new(&self.settings.hide, me);
+        if hidden == *self.hidden {
+            return;
+        }
+        self.hidden = Rc::new(hidden);
+        for channel in self.channels.values() {
+            channel.update(cx, |c, _| {
+                c.hidden = self.hidden.clone();
+                c.log.iter().for_each(|r| r.hidden.set(c.hidden.covers(&r.message.borrow())));
+            });
+        }
+        for Mention { row, .. } in &self.mentions {
+            row.hidden.set(self.hidden.covers(&row.message.borrow()));
+        }
+        self.restyle(cx);
+    }
+
+    // Streamer mode
+
+    pub fn streaming(&self) -> bool {
+        match self.settings.streamer_mode {
+            StreamerMode::Auto => self.broadcasting,
+            StreamerMode::On => true,
+            StreamerMode::Off => false,
+        }
+    }
+
+    pub fn set_broadcasting(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.broadcasting = on;
+        self.update_streaming(cx);
+    }
+
+    fn update_streaming(&mut self, cx: &mut Context<Self>) {
+        let on = self.streaming();
+        if on == self.was_streaming {
+            return;
+        }
+        self.was_streaming = on;
+        self.restyle(cx);
+        if !on {
+            for text in std::mem::take(&mut self.held_whispers) {
+                self.show_whisper(&text, cx);
+            }
+        }
+        cx.notify();
+        cx.refresh_windows();
+    }
+
+    // Channels going live
+
+    pub fn check_live(&self) {
+        let wanted = &self.settings.notify.live;
+        if !wanted.is_empty() && self.account().is_some() {
+            self.command(Command::CheckLive(wanted.clone()));
+        }
+    }
+
+    pub fn tell_when_live(&mut self, login: &str, on: bool, cx: &mut Context<Self>) {
+        self.change(cx, |s| {
+            s.notify.live.retain(|l| l != login);
+            if on {
+                s.notify.live.push(login.into());
+            }
+        });
+    }
+
+    fn on_air(&mut self, asked: Vec<String>, streams: Vec<Stream>, cx: &mut Context<Self>) {
+        self.air.retain(|login, _| self.settings.notify.live.contains(login));
+        for login in asked {
+            let stream = streams.iter().find(|s| s.login == login);
+            let seen = stream.map(|_| Instant::now());
+            let before = self.air.insert(login.clone(), Air { live: stream.is_some(), seen });
+            // The first answer only says how things already were.
+            let Some(before) = before else { continue };
+            let Some(stream) = stream else {
+                self.air.insert(login, Air { live: false, seen: before.seen });
+                continue;
+            };
+            if !before.live && before.seen.is_none_or(|t| t.elapsed() > SAME_STREAM) {
+                let about = [stream.title.as_str(), stream.game.as_str()];
+                let about: Vec<_> = about.into_iter().filter(|t| !t.is_empty()).collect();
+                self.show_notification(
+                    login,
+                    format!("{} is live", stream.name),
+                    about.join(" · "),
+                    cx,
+                );
+            }
         }
     }
 
@@ -414,6 +559,7 @@ impl Hub {
                 unread: 0,
                 mentions: 0,
                 style: Rc::new(self.style(login, Arc::default())),
+                hidden: self.hidden.clone(),
             };
             self.channels.insert(login.clone(), cx.new(|_| channel));
         }
@@ -622,6 +768,8 @@ impl Hub {
             Event::OpenBrowser(url) => self.open_approval(url, cx),
             Event::SignedIn(account) => {
                 self.sign_in = SignIn::In(account);
+                self.update_hidden(cx);
+                self.check_live();
                 self.approval_done(cx);
             }
             Event::SignedOut { reason } => {
@@ -634,7 +782,33 @@ impl Hub {
                 self.live.clear();
                 self.live_problem = None;
                 self.prune_previews(cx);
+                self.air.clear();
+                self.whispered = None;
+                self.held_whispers.clear();
+                self.update_hidden(cx);
             }
+            Event::OnAir { asked, streams } => self.on_air(asked, streams, cx),
+            Event::Uptime { channel, since } => {
+                let since = since.and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok());
+                let text = match since {
+                    Some(since) => {
+                        let seconds = chrono::Utc::now().signed_duration_since(since).num_seconds();
+                        format!("{channel} has been live for {}", human(seconds.max(0) as u32))
+                    }
+                    None => format!("{channel} isn't live"),
+                };
+                self.update_channel(&channel, cx, |c| c.push(vec![Message::local(text)]));
+            }
+            Event::Clipped { channel, url } => {
+                let text = "Clip made. You can trim it on the page that opened in your browser.";
+                self.update_channel(&channel, cx, |c| c.push(vec![Message::local(text)]));
+                cx.open_url(&url);
+            }
+            Event::Whispered { channel, to, text } => {
+                let text = format!("Whisper to {to}: {text}");
+                self.update_channel(&channel, cx, |c| c.push(vec![Message::local(text)]));
+            }
+            Event::Whisper { from, text } => self.whisper(from, text, cx),
             // An answer can come after signing out.
             Event::Live { .. } if self.account().is_none() => {}
             Event::Live { list, result } => match result {
@@ -672,6 +846,29 @@ impl Hub {
         gone.into_iter().for_each(|image| cx.drop_image(image, None));
     }
 
+    fn whisper(&mut self, from: User, text: String, cx: &mut Context<Self>) {
+        if self.hidden.covers_text(&from.login, &text) {
+            return;
+        }
+        let line = format!("Whisper from {}: {text}", from.name);
+        if self.streaming() {
+            self.held_whispers.push(line);
+        } else {
+            self.show_whisper(&line, cx);
+            let tag = format!("{WHISPER_TAG}{}", from.login);
+            self.show_notification(tag, format!("{} whispered", from.name), text, cx);
+        }
+        self.whispered = Some(from.login);
+    }
+
+    /// Whispers belong to no chat, so they show in all of them.
+    fn show_whisper(&self, text: &str, cx: &mut Context<Self>) {
+        for login in self.channels.keys() {
+            let message = Message { kind: Kind::Notice, ..Message::local(text) };
+            self.update_channel(login, cx, |c| c.push(vec![message]));
+        }
+    }
+
     fn done(&mut self, channel: String, action: ModAction, label: String, cx: &mut Context<Self>) {
         let mut can_undo = false;
         match action {
@@ -706,6 +903,8 @@ impl Hub {
                 self.queue.retain(|i| i.id() != id);
             }
             ModEvent::Problem(text) => self.queue_problem = Some(text),
+            // Comes as an event of its own.
+            ModEvent::Whisper { .. } => {}
         }
     }
 
@@ -736,9 +935,15 @@ impl Hub {
         let Some(channel) = self.channels.get(&login).cloned() else { return };
         let settings = self.settings.channel(&login);
         let (visible, being_read) = (self.visible(&login), self.being_read(&login));
-        let count = messages.iter().filter(|m| m.system.is_none()).count();
-        let highlights: Vec<usize> =
-            messages.iter().enumerate().filter(|(_, m)| m.highlight).map(|(i, _)| i).collect();
+        let hidden = self.hidden.clone();
+        let seen = |m: &&Message| !hidden.covers(m);
+        let count = messages.iter().filter(|m| m.system.is_none()).filter(seen).count();
+        let highlights: Vec<usize> = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.highlight && seen(m))
+            .map(|(i, _)| i)
+            .collect();
         let total = messages.len();
         let mentioned = channel.update(cx, |c, cx| {
             c.push(messages);
@@ -764,25 +969,35 @@ impl Hub {
     }
 
     fn notify_user(&mut self, login: &str, row: &Row, cx: &mut Context<Self>) {
-        use chrono::Timelike;
-        let notify = &self.settings.notify;
-        let now = chrono::Local::now();
-        let minute = now.hour() * 60 + now.minute();
-        let quiet =
-            notify.quiet_hours && in_quiet_hours(minute, notify.quiet_from, notify.quiet_to);
         // One per channel every few seconds, however busy it gets.
         let recent = self.notified.get(login).is_some_and(|t| t.elapsed() < Duration::from_secs(5));
-        if !notify.desktop || quiet || recent {
+        if recent || self.quiet() {
             return;
         }
         self.notified.insert(login.into(), Instant::now());
         let message = row.message.borrow();
-        cx.show_system_notification(SystemNotification {
-            tag: login.to_owned().into(),
-            title: format!("{} in #{login}", message.user.name).into(),
-            body: message.text.clone().into(),
-            actions: Vec::new(),
-        });
+        let title = format!("{} in #{login}", message.user.name);
+        self.show_notification(login.to_owned(), title, message.text.clone(), cx);
+    }
+
+    /// Whether notifications have to wait.
+    fn quiet(&self) -> bool {
+        use chrono::Timelike;
+        let notify = &self.settings.notify;
+        let now = chrono::Local::now();
+        let minute = now.hour() * 60 + now.minute();
+        let night =
+            notify.quiet_hours && in_quiet_hours(minute, notify.quiet_from, notify.quiet_to);
+        !notify.desktop || night || self.streaming()
+    }
+
+    /// `tag` is the channel that a click opens.
+    fn show_notification(&self, tag: String, title: String, body: String, cx: &mut Context<Self>) {
+        if !self.quiet() {
+            let (tag, title, body) = (tag.into(), title.into(), body.into());
+            let actions = Vec::new();
+            cx.show_system_notification(SystemNotification { tag, title, body, actions });
+        }
     }
 }
 

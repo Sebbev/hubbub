@@ -5,7 +5,7 @@ use crate::{
     Emote, EmoteIndex, Endpoints, Message, Settings,
     auth::{
         Account, CHAT_SCOPES, CLIENT_ID, MOD_SCOPES, REDIRECT_PORT, Session, SignIn, TokenStore,
-        Tokens,
+        Tokens, WHISPERS,
     },
     badges::{self, BadgeIndex},
     emotes::{self, Loaded},
@@ -15,6 +15,7 @@ use crate::{
     irc::{self, IrcEvent, Line},
     logs::{self, LogWriter},
     mentions::Matcher,
+    message::User,
     rules::Rules,
     settings::Paths,
     tokenize,
@@ -53,6 +54,17 @@ pub enum Command {
     CancelSignIn,
     SignOut,
     LoadLive(LiveList),
+    /// Asks which of these channels are live.
+    CheckLive(Vec<String>),
+    /// Asks how long a channel has been live.
+    Uptime(String),
+    Clip(String),
+    Whisper {
+        /// The chat it was written in, where the outcome shows up.
+        channel: String,
+        to: String,
+        text: String,
+    },
     /// `key` comes back with the result.
     LoadImage {
         key: String,
@@ -125,6 +137,29 @@ pub enum Event {
         result: Result<Decoded>,
     },
     OpenBrowser(String),
+    /// The answer to [`Command::CheckLive`].
+    OnAir {
+        asked: Vec<String>,
+        streams: Vec<Stream>,
+    },
+    /// When the stream started; `None` if the channel isn't live.
+    Uptime {
+        channel: String,
+        since: Option<String>,
+    },
+    Clipped {
+        channel: String,
+        url: String,
+    },
+    Whispered {
+        channel: String,
+        to: String,
+        text: String,
+    },
+    Whisper {
+        from: User,
+        text: String,
+    },
     SignedIn(Account),
     SignedOut {
         reason: Option<String>,
@@ -351,6 +386,37 @@ impl State {
                         events.send(Event::Live { list, result }).ok();
                     });
                 }
+            }
+            Command::CheckLive(asked) => {
+                if let Some(helix) = self.helix.clone() {
+                    let events = self.events.clone();
+                    tokio::spawn(async move {
+                        // It is asked again soon, so a failure doesn't matter.
+                        if let Ok(streams) = helix.on_air(&asked).await {
+                            events.send(Event::OnAir { asked, streams }).ok();
+                        }
+                    });
+                }
+            }
+            Command::Uptime(channel) => {
+                self.with_helix(channel, None, |helix, channel| async move {
+                    let since = helix.live_since(&channel).await?;
+                    Ok(Some(Event::Uptime { channel, since }))
+                });
+            }
+            Command::Clip(channel) => {
+                let id = self.channels.get(&channel).and_then(|c| c.id.clone());
+                self.with_helix(channel, None, |helix, channel| async move {
+                    let id = id.ok_or_else(|| anyhow!("Still connecting to this channel"))?;
+                    let url = helix.clip(&id).await?;
+                    Ok(Some(Event::Clipped { channel, url }))
+                });
+            }
+            Command::Whisper { channel, to, text } => {
+                self.with_helix(channel, None, |helix, channel| async move {
+                    let to = helix.whisper(&to, &text).await?;
+                    Ok(Some(Event::Whispered { channel, to, text }))
+                });
             }
             Command::LoadImage { key, url, height } => {
                 let (http, dir) = (self.http.clone(), self.paths.images.clone());
@@ -721,7 +787,8 @@ impl State {
                 }
             }
         }));
-        if helix.session.account.can_moderate() {
+        let account = &helix.session.account;
+        if account.can_moderate() || account.can(WHISPERS) {
             let (tx, mut rx) = mpsc::unbounded_channel();
             self.account_tasks.push(tokio::spawn(eventsub::run(
                 self.ends.eventsub.clone(),
@@ -731,7 +798,11 @@ impl State {
             let events = self.events.clone();
             self.account_tasks.push(tokio::spawn(async move {
                 while let Some(event) = rx.recv().await {
-                    events.send(Event::ModQueue(event)).ok();
+                    let event = match event {
+                        ModEvent::Whisper { from, text } => Event::Whisper { from, text },
+                        other => Event::ModQueue(other),
+                    };
+                    events.send(event).ok();
                 }
             }));
         }

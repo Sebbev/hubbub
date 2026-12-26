@@ -134,6 +134,10 @@ async fn eventsub(stream: TcpStream) {
     let session = json!({"session": {"id": "s", "keepalive_timeout_seconds": 10}});
     ws.send(frame("session_welcome", session)).await.ok();
     sleep(Duration::from_secs(1)).await;
+    let event = json!({"from_user_id": "101", "from_user_login": "pixel_pia",
+                       "from_user_name": "pixel_pia", "whisper": {"text": "psst, are you there?"}});
+    let whisper = json!({"subscription": {"type": "user.whisper.message"}, "event": event});
+    ws.send(frame("notification", whisper)).await.ok();
     let held = [
         ("ann", "you are all so bad at this, uninstall", "aggression", 2),
         ("me", "buy cheap followers at my site", "spam", 3),
@@ -236,7 +240,22 @@ async fn http(mut stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
             json!({"user_login": login, "user_name": login, "game_name": game, "title": title,
                    "viewer_count": viewers, "thumbnail_url": preview})
         };
-        data = if call.contains("/streams/followed") {
+        // Everyone else goes live a while after the start.
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let late = START.get_or_init(std::time::Instant::now).elapsed().as_secs() > 30;
+        data = if call.contains("user_login=") {
+            let address = call.split_whitespace().nth(1).unwrap_or_default();
+            address
+                .split(['?', '&'])
+                .filter_map(|part| part.strip_prefix("user_login="))
+                .filter(|login| late || matches!(*login, "ann" | "bob"))
+                .map(|login| {
+                    let mut live = stream(login, "Factorio", "The factory must grow", 1843);
+                    live["started_at"] = "2026-01-01T00:00:00Z".into();
+                    live
+                })
+                .collect()
+        } else if call.contains("/streams/followed") {
             json!([
                 stream("ann", "Factorio", "The factory must grow, day 12", 1843),
                 stream("bob", "Just Chatting", "Morgonkaffe och åsikter", 212)
@@ -253,6 +272,11 @@ async fn http(mut stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
                 })
                 .collect()
         };
+    } else if call.contains("/users?login=") {
+        let login = call.split("login=").nth(1).and_then(|s| s.split([' ', '&']).next());
+        data = json!([{"id": "101", "display_name": login}]);
+    } else if call.starts_with("POST") && call.contains("/clips") {
+        data = json!([{"id": "x", "edit_url": "https://example.com/clip"}]);
     } else if call.contains("/moderation/channels") {
         data = json!([{"broadcaster_id": "ann", "broadcaster_login": "ann"},
                       {"broadcaster_id": "bob", "broadcaster_login": "bob"}]);

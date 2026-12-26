@@ -36,6 +36,8 @@ pub struct RowStyle {
     pub badge_art: Arc<BadgeIndex>,
     pub alternate: bool,
     pub animation: Animation,
+    /// Don't show what removed messages said.
+    pub hide_removed: bool,
 }
 
 impl RowStyle {
@@ -75,11 +77,21 @@ struct Piece {
     hit: Option<Hit>,
 }
 
+/// How much of a message shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    All,
+    /// Only that something was removed.
+    Removed,
+    Nothing,
+}
+
 pub struct Layout {
     width: Pixels,
     style: u64,
     /// Set when an emote's shape was still unknown: the revision it was built at.
     guessed: Option<u64>,
+    shown: Shown,
     pub height: Pixels,
     pieces: Vec<Piece>,
 }
@@ -94,6 +106,8 @@ impl Layout {
 pub struct Row {
     pub message: RefCell<Message>,
     pub deleted: Cell<bool>,
+    /// Left out of the chat, but there in case the user changes their mind.
+    pub hidden: Cell<bool>,
     /// Alternates, for striped backgrounds.
     pub odd: bool,
     layout: RefCell<Option<Rc<Layout>>>,
@@ -102,7 +116,8 @@ pub struct Row {
 impl Row {
     pub fn new(message: Message, odd: bool) -> Rc<Self> {
         let layout = RefCell::default();
-        Rc::new(Self { message: message.into(), deleted: Cell::new(false), odd, layout })
+        let (deleted, hidden) = (Cell::new(false), Cell::new(false));
+        Rc::new(Self { message: message.into(), deleted, hidden, odd, layout })
     }
 
     /// Frees shaped text; it is rebuilt if the row is shown again.
@@ -123,15 +138,24 @@ impl Row {
         images: &ImageStore,
         window: &Window,
     ) -> Rc<Layout> {
+        let shown = match (self.hidden.get(), self.deleted.get() && style.hide_removed) {
+            (true, _) => Shown::Nothing,
+            (_, true) => Shown::Removed,
+            _ => Shown::All,
+        };
         if let Some(layout) = &*self.layout.borrow()
+            && layout.shown == shown
             && layout.width == width
             && layout.style == style.revision
             && layout.guessed.is_none_or(|at| at == images.aspect_revision)
         {
             return layout.clone();
         }
-        let layout =
-            Rc::new(Builder::new(width, style, window).build(&self.message.borrow(), images));
+        let layout = Rc::new(Builder::new(width, style, window).build(
+            &self.message.borrow(),
+            shown,
+            images,
+        ));
         *self.layout.borrow_mut() = Some(layout.clone());
         layout
     }
@@ -236,8 +260,18 @@ impl<'a> Builder<'a> {
         self.place(line.width() + px(8.), height, px(5.), Kind_::Chip(line, color), None);
     }
 
-    fn build(mut self, message: &Message, images: &ImageStore) -> Layout {
+    fn build(mut self, message: &Message, shown: Shown, images: &ImageStore) -> Layout {
         let p = &self.style.palette;
+        if shown == Shown::Nothing {
+            let (width, style) = (self.width, self.style.revision);
+            let (height, pieces) = (px(0.), Vec::new());
+            return Layout { width, style, guessed: None, shown, height, pieces };
+        }
+        if shown == Shown::Removed {
+            self.text("Message removed", FontWeight::NORMAL, p.dim, None);
+            self.break_line();
+            return self.finish(shown, images);
+        }
         if let Some(reply) = &message.reply {
             let text = format!("↪ {}: {}", reply.user, reply.text);
             self.one_line(&text, p.dim);
@@ -256,10 +290,15 @@ impl<'a> Builder<'a> {
             self.chat(message, images);
         }
         self.break_line();
+        self.finish(shown, images)
+    }
+
+    fn finish(self, shown: Shown, images: &ImageStore) -> Layout {
         Layout {
             width: self.width,
             style: self.style.revision,
             guessed: self.guessed.then_some(images.aspect_revision),
+            shown,
             height: self.y + self.style.spacing / 2.,
             pieces: self.pieces,
         }
@@ -449,6 +488,9 @@ impl Element for RowElement {
         if bounds.top() > visible.bottom() || bounds.bottom() < visible.top() {
             return;
         }
+        if layout.shown == Shown::Nothing {
+            return;
+        }
         self.paint_background(bounds, window);
         let scale = window.scale_factor();
         let mut animated = false;
@@ -491,7 +533,7 @@ impl Element for RowElement {
                 }
             }
         }
-        if self.row.deleted.get() {
+        if self.row.deleted.get() && layout.shown == Shown::All {
             window.paint_quad(fill(bounds, self.style.palette.background.opacity(0.62)));
             let text = layout.pieces.iter().filter(|p| matches!(p.kind, Kind_::Text(_)));
             for piece in text {

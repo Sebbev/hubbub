@@ -9,12 +9,12 @@ use crate::{
 };
 use chat_core::{
     Command, Event, Message, Settings,
-    auth::{Account, CHAT_SCOPES, MOD_SCOPES},
+    auth::{Account, CHAT_MODES, CHAT_SCOPES, CLIPS, MOD_SCOPES, WHISPERS},
     badges::{Badge, BadgeIndex},
     eventsub::{Held, ModEvent},
-    helix::{Channel, LiveList, ModAction, Stream},
+    helix::{Channel, ChatMode, LiveList, ModAction, Stream},
     message::User,
-    settings::{Paths, Tab},
+    settings::{Paths, StreamerMode, Tab},
 };
 use gpui::{
     AppContext, Bounds, Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton, Pixels, Point,
@@ -35,6 +35,8 @@ struct App<'a> {
     view: Entity<Workspace>,
     sent: Rc<RefCell<Vec<Command>>>,
     home: PathBuf,
+    /// How many notifications were looked at.
+    read: usize,
 }
 
 /// The key the platform uses for shortcuts.
@@ -54,6 +56,8 @@ fn start<'a>(name: &str, tabs: &[&[&str]], cx: &'a mut TestAppContext) -> App<'a
     let hub = cx.update(|cx| {
         let _ = Assets;
         gpui_component::init(cx);
+        // Without one, no notification is shown.
+        cx.set_app_identity("test", "Test");
         Hub::install(paths, Ok(settings), Rc::new(move |c| log.borrow_mut().push(c)), cx)
     });
     let slot = Rc::new(RefCell::new(None));
@@ -66,7 +70,7 @@ fn start<'a>(name: &str, tabs: &[&[&str]], cx: &'a mut TestAppContext) -> App<'a
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     let view = slot.borrow_mut().take().unwrap();
-    App { cx, hub, view, sent, home }
+    App { cx, hub, view, sent, home, read: 0 }
 }
 
 impl App<'_> {
@@ -117,6 +121,14 @@ impl App<'_> {
             _ => None,
         };
         self.sent.borrow_mut().drain(..).filter_map(|c| action(&c)).collect()
+    }
+
+    /// Titles of the notifications since the last look.
+    fn news(&mut self) -> Vec<String> {
+        let all = self.cx.shown_system_notifications();
+        let new = all.iter().skip(self.read).map(|n| n.title.to_string()).collect();
+        self.read = all.len();
+        new
     }
 
     fn joined(&self) -> Vec<BTreeSet<String>> {
@@ -933,4 +945,185 @@ fn only_visible_live_channels_load_a_picture(cx: &mut TestAppContext) {
         .filter_map(|c| if let Command::LoadPreview { login, .. } = c { Some(login) } else { None })
         .collect();
     assert!(asked.contains(&"c0".to_owned()) && asked.len() < 30, "{asked:?}");
+}
+
+#[gpui::test]
+fn hidden_people_and_words_disappear_and_come_back(cx: &mut TestAppContext) {
+    let mut app = start("hiding", &[&["ann"], &["bob"]], cx);
+    app.sign_in();
+    app.say("ann", "1", "bot", "buy this");
+    app.say("ann", "2", "eve", "hello");
+    // The first Enter picks the suggested name.
+    app.write("/hide @Bot");
+    app.keys("enter enter");
+    let hidden = |app: &mut App| -> Vec<bool> {
+        app.hub.read_with(app.cx, |h, cx| {
+            h.channels["ann"].read(cx).log.iter().map(|r| r.hidden.get()).collect()
+        })
+    };
+    assert_eq!(hidden(&mut app), [true, false], "also what is there already");
+    app.hub.update(app.cx, |h, cx| h.change(cx, |s| s.hide.words = vec!["free skins".into()]));
+    app.say("ann", "3", "bot", "again");
+    app.say("ann", "4", "eve", "FREE skins!");
+    app.say("ann", "5", "me", "free skins, really?");
+    assert_eq!(hidden(&mut app), [true, false, true, true, false], "but never my own");
+
+    app.say("bob", "6", "bot", "@me look");
+    assert_eq!(app.counts("bob"), (0, 0), "nothing to come back for");
+    assert!(app.hub.read_with(app.cx, |h, _| h.mentions.is_empty()));
+
+    // Picking with the keyboard skips them.
+    app.keys("main-j up d");
+    let removed = app.moderated();
+    assert_eq!(removed[0].1, ModAction::Delete { message_id: "2".into() });
+    app.keys("escape");
+    app.write("/unhide bot");
+    app.keys("enter");
+    assert_eq!(hidden(&mut app), [false, false, false, true, false]);
+    let saved = fs::read_to_string(Paths::under(&app.home).settings).unwrap();
+    assert!(saved.contains("free skins"));
+}
+
+#[gpui::test]
+fn channels_that_go_live_are_announced_once(cx: &mut TestAppContext) {
+    let mut app = start("onair", &[&["ann"]], cx);
+    app.sign_in();
+    app.keys("main-shift-l");
+    let streams = vec![live("bob", "Chess")];
+    app.event(Event::Live { list: LiveList::Followed, result: Ok(streams) });
+    app.draw();
+    let at = app.cx.debug_bounds("live-bell-0").expect("a bell").center();
+    app.cx.simulate_click(at, Modifiers::default());
+    app.cx.run_until_parked();
+    app.hub.read_with(app.cx, |h, _| assert_eq!(h.settings.notify.live, ["bob"]));
+    assert_eq!(app.tabs().len(), 1, "the bell doesn't open the chat");
+
+    app.sent.borrow_mut().clear();
+    app.hub.read_with(app.cx, |h, _| h.check_live());
+    let asked = app.sent.borrow_mut().pop();
+    assert!(matches!(asked, Some(Command::CheckLive(who)) if who == ["bob"]));
+    let mut news = |on: bool| {
+        let streams = if on { vec![live("bob", "Chess")] } else { vec![] };
+        app.event(Event::OnAir { asked: vec!["bob".into()], streams });
+        app.news()
+    };
+    assert!(news(true).is_empty(), "live since before we asked");
+    assert!(news(false).is_empty() && news(true).is_empty(), "a hiccup, not a new stream");
+    app.event(Event::SignedOut { reason: None });
+    app.sign_in();
+    let mut news = |on: bool| {
+        let streams = if on { vec![live("bob", "Chess")] } else { vec![] };
+        app.event(Event::OnAir { asked: vec!["bob".into()], streams });
+        app.news()
+    };
+    assert!(news(false).is_empty());
+    assert_eq!(news(true), ["bob is live"]);
+    assert!(news(true).is_empty(), "once is enough");
+}
+
+#[gpui::test]
+fn own_commands_and_the_newer_built_in_ones(cx: &mut TestAppContext) {
+    let mut app = start("commands", &[&["ann"]], cx);
+    app.sign_in();
+    app.hub.update(app.cx, |h, cx| {
+        h.change(cx, |s| {
+            s.commands.insert("hello".into(), "Welcome to {channel}, {1}!".into());
+            s.commands.insert("nap".into(), "/slow {1}".into());
+        });
+    });
+    let mut run = |text: &str| {
+        app.sent.borrow_mut().clear();
+        app.write(text);
+        app.keys("enter");
+        app.sent.borrow_mut().pop()
+    };
+    let said = run("/hello bob");
+    assert!(matches!(said, Some(Command::Send { text, .. }) if text == "Welcome to ann, bob!"));
+    let mode = |c| match c {
+        Some(Command::Moderate { action: ModAction::Mode(mode), .. }) => mode,
+        _ => panic!("no chat mode"),
+    };
+    assert_eq!(mode(run("/nap 1m")), ChatMode::Slow(Some(60)));
+    assert_eq!(mode(run("/followers 10")), ChatMode::Followers(Some(10)));
+    assert_eq!(mode(run("/followers 2h")), ChatMode::Followers(Some(120)));
+    assert_eq!(mode(run("/emoteonlyoff")), ChatMode::Emotes(false));
+    assert!(matches!(run("/clip"), Some(Command::Clip(c)) if c == "ann"));
+    assert!(matches!(run("/uptime"), Some(Command::Uptime(c)) if c == "ann"));
+    let whisper = run("/w @Eve hi there");
+    assert!(
+        matches!(whisper, Some(Command::Whisper { to, text, .. }) if to == "eve" && text == "hi there")
+    );
+    let from = User { id: "9".into(), login: "pia".into(), name: "Pia".into() };
+    app.event(Event::Whisper { from, text: "psst".into() });
+    app.sent.borrow_mut().clear();
+    app.write("/r yes?");
+    app.keys("enter");
+    let answer = app.sent.borrow_mut().pop();
+    assert!(matches!(answer, Some(Command::Whisper { to, .. }) if to == "pia"));
+
+    // Enter finishes a name first, and runs it the second time.
+    app.write("/upt");
+    app.keys("enter");
+    assert_eq!(app.typed(), "/uptime ");
+    app.keys("enter");
+    assert!(matches!(app.sent.borrow_mut().pop(), Some(Command::Uptime(_))));
+}
+
+#[gpui::test]
+fn older_sign_ins_keep_working_and_say_what_is_missing(cx: &mut TestAppContext) {
+    let mut app = start("scopes", &[&["ann"]], cx);
+    let new = [CLIPS, WHISPERS, CHAT_MODES];
+    let scopes = CHAT_SCOPES.iter().chain(MOD_SCOPES).filter(|s| !new.contains(s));
+    let scopes = scopes.map(|s| s.to_string()).collect();
+    let account = Account { id: "me".into(), login: "me".into(), scopes };
+    assert!(account.can_moderate() && !account.up_to_date());
+    app.event(Event::SignedIn(account));
+    let channels = vec![Channel { id: "77".into(), login: "ann".into() }];
+    app.event(Event::ModQueue(ModEvent::Reset { channels }));
+    app.sent.borrow_mut().clear();
+    for text in ["/clip", "/w eve hi", "/slow"] {
+        app.write(text);
+        app.keys("enter");
+        assert!(app.sent.borrow().is_empty() && app.typed() == text, "{text}");
+        let pane = app.pane();
+        pane.update_in(app.cx, |p, window, cx| {
+            p.input.update(cx, |i, cx| i.set_value("", window, cx));
+        });
+    }
+}
+
+#[gpui::test]
+fn streamer_mode_keeps_things_private(cx: &mut TestAppContext) {
+    let mut app = start("streamer", &[&["ann"], &["bob"]], cx);
+    app.sign_in();
+    let lines =
+        |app: &mut App| app.hub.read_with(app.cx, |h, cx| h.channels["ann"].read(cx).log.len());
+    app.say("bob", "1", "eve", "@me hi");
+    assert_eq!(app.news().len(), 1);
+
+    app.hub.update(app.cx, |h, cx| h.set_broadcasting(true, cx));
+    let from = User { id: "9".into(), login: "pia".into(), name: "Pia".into() };
+    app.event(Event::Whisper { from, text: "a secret".into() });
+    app.say("ann", "2", "eve", "@me hi");
+    assert_eq!(lines(&mut app), 1, "the whisper waits");
+    assert!(app.news().is_empty());
+
+    let held = Held {
+        message_id: "h".into(),
+        channel: Channel { id: "77".into(), login: "ann".into() },
+        user_id: "8".into(),
+        login: "rude".into(),
+        name: "Rude".into(),
+        text: "bad".into(),
+        reason: String::new(),
+    };
+    app.event(Event::ModQueue(ModEvent::Held(held)));
+    app.keys("main-shift-u a");
+    assert!(app.moderated().is_empty(), "nobody decides on what they can't see");
+
+    app.hub.update(app.cx, |h, cx| h.set_broadcasting(false, cx));
+    assert_eq!(lines(&mut app), 2, "now it shows");
+    app.hub.update(app.cx, |h, cx| h.change(cx, |s| s.streamer_mode = StreamerMode::Off));
+    app.hub.update(app.cx, |h, cx| h.set_broadcasting(true, cx));
+    assert!(!app.hub.read_with(app.cx, |h, _| h.streaming()));
 }

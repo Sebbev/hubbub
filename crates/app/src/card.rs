@@ -125,7 +125,14 @@ impl Render for UserCard {
                 .child(div().font_weight(FontWeight::BOLD).child(value))
                 .child(div().text_size(px(11.)).text_color(p.dim).child(label))
         };
+        let (hides, streaming) = (hub.read(cx).hides(&login), hub.read(cx).streaming());
+        let me = hub.read(cx).account().is_some_and(|a| a.login == login);
         let body = match &self.loaded {
+            _ if streaming => ui::empty(
+                "Hidden while you stream",
+                "Streamer mode keeps their messages off the screen.",
+                &p,
+            ),
             None => ui::empty("Loading…", "", &p),
             Some((stats, entries)) => {
                 let since = stats.first_seen_ms.map_or("–".into(), |t| local(t, "%-d %b %Y"));
@@ -209,6 +216,19 @@ impl Render for UserCard {
                             .font_weight(FontWeight::BOLD)
                             .child(self.user.name.clone()),
                     )
+                    .when(!me, |d| {
+                        let login = login.clone();
+                        let tip =
+                            if hides { "Show their messages again" } else { "Hide their messages" };
+                        d.child(
+                            ui::icon_button("hide", "eye-off", tip, &p)
+                                .when(hides, |b| b.bg(p.raised))
+                                .on_click(move |_, _, cx| {
+                                    Hub::global(cx)
+                                        .update(cx, |hub, cx| hub.hide(&login, !hides, cx));
+                                }),
+                        )
+                    })
                     .child(
                         ui::icon_button("profile", "external-link", "Open on Twitch", &p).on_click(
                             move |_, _, cx| cx.open_url(&format!("https://www.twitch.tv/{login}")),

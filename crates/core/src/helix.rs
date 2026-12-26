@@ -13,8 +13,37 @@ pub struct Helix {
     pub session: Arc<Session>,
 }
 
+/// A rule for who may write in a chat; `None` or `false` turns it off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatMode {
+    /// Seconds between messages.
+    Slow(Option<u32>),
+    /// Minutes someone must have followed.
+    Followers(Option<u32>),
+    Subscribers(bool),
+    Emotes(bool),
+    Unique(bool),
+}
+
+impl ChatMode {
+    fn body(self) -> Value {
+        match self {
+            Self::Slow(Some(wait)) => json!({"slow_mode": true, "slow_mode_wait_time": wait}),
+            Self::Slow(None) => json!({"slow_mode": false}),
+            Self::Followers(Some(minutes)) => {
+                json!({"follower_mode": true, "follower_mode_duration": minutes})
+            }
+            Self::Followers(None) => json!({"follower_mode": false}),
+            Self::Subscribers(on) => json!({"subscriber_mode": on}),
+            Self::Emotes(on) => json!({"emote_mode": on}),
+            Self::Unique(on) => json!({"unique_chat_mode": on}),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModAction {
+    Mode(ChatMode),
     Timeout {
         user_id: String,
         seconds: u32,
@@ -156,6 +185,9 @@ impl Helix {
         let who = [("broadcaster_id", channel_id), ("moderator_id", me)];
         let with = |key, value| [who[0], who[1], (key, value)];
         match action {
+            ModAction::Mode(mode) => {
+                self.call(Method::PATCH, "chat/settings", &who, Some(mode.body())).await?;
+            }
             ModAction::Timeout { user_id, seconds, reason } => {
                 let body =
                     json!({"data": {"user_id": user_id, "duration": seconds, "reason": reason}});
@@ -246,17 +278,53 @@ impl Helix {
         let mut seen = HashSet::new();
         Ok(streams
             .iter()
-            .map(|s| Stream {
-                login: string(s, "user_login"),
-                name: string(s, "user_name"),
-                title: string(s, "title"),
-                game: string(s, "game_name"),
-                viewers: s["viewer_count"].as_u64().unwrap_or_default(),
-                preview: string(s, "thumbnail_url"),
-            })
+            .map(stream)
             // One can turn up on two pages when the order changes in between.
             .filter(|s| seen.insert(s.login.clone()))
             .collect())
+    }
+
+    /// Those of `logins` that are live now.
+    pub async fn on_air(&self, logins: &[String]) -> Result<Vec<Stream>> {
+        // One name Twitch can't make sense of would fail the whole question.
+        let fine = |l: &&String| {
+            (1..=25).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        };
+        let logins: Vec<_> = logins.iter().filter(fine).collect();
+        let mut found = Vec::new();
+        for some in logins.chunks(100) {
+            let mut query: Vec<_> = some.iter().map(|l| ("user_login", l.as_str())).collect();
+            query.push(("first", "100"));
+            let page = self.call(Method::GET, "streams", &query, None).await?;
+            found.extend(page["data"].as_array().into_iter().flatten().map(stream));
+        }
+        Ok(found)
+    }
+
+    /// When the stream started, as Twitch writes it; `None` if it isn't live.
+    pub async fn live_since(&self, login: &str) -> Result<Option<String>> {
+        let page = self.call(Method::GET, "streams", &[("user_login", login)], None).await?;
+        Ok(page["data"][0]["started_at"].as_str().map(Into::into))
+    }
+
+    /// Clips the last half minute, and returns the page to trim it on.
+    pub async fn clip(&self, channel_id: &str) -> Result<String> {
+        let query = [("broadcaster_id", channel_id)];
+        let answer = self.call(Method::POST, "clips", &query, None).await?;
+        match answer["data"][0]["edit_url"].as_str() {
+            Some(url) if url.starts_with("https://") => Ok(url.to_owned()),
+            _ => bail!("Twitch did not make a clip"),
+        }
+    }
+
+    /// Returns the receiver's name as they write it.
+    pub async fn whisper(&self, login: &str, text: &str) -> Result<String> {
+        let found = self.call(Method::GET, "users", &[("login", login)], None).await?;
+        let user = &found["data"][0];
+        let Some(id) = user["id"].as_str() else { bail!("There is nobody called {login}") };
+        let query = [("from_user_id", self.session.account.id.as_str()), ("to_user_id", id)];
+        self.call(Method::POST, "whispers", &query, Some(json!({"message": text}))).await?;
+        Ok(string(user, "display_name"))
     }
 
     /// The badges every channel has, or those one channel made itself.
@@ -280,24 +348,38 @@ impl Helix {
             .collect())
     }
 
+    /// Without a channel, it is about the user.
     pub async fn subscribe(
         &self,
         session_id: &str,
         kind: &str,
         version: &str,
-        channel_id: &str,
+        channel_id: Option<&str>,
     ) -> Result<()> {
+        let me = &self.session.account.id;
+        let condition = match channel_id {
+            Some(id) => json!({"broadcaster_user_id": id, "moderator_user_id": me}),
+            None => json!({"user_id": me}),
+        };
         let body = json!({
             "type": kind,
             "version": version,
-            "condition": {
-                "broadcaster_user_id": channel_id,
-                "moderator_user_id": self.session.account.id,
-            },
+            "condition": condition,
             "transport": {"method": "websocket", "session_id": session_id},
         });
         self.call(Method::POST, "eventsub/subscriptions", &[], Some(body)).await?;
         Ok(())
+    }
+}
+
+fn stream(value: &Value) -> Stream {
+    Stream {
+        login: string(value, "user_login"),
+        name: string(value, "user_name"),
+        title: string(value, "title"),
+        game: string(value, "game_name"),
+        viewers: value["viewer_count"].as_u64().unwrap_or_default(),
+        preview: string(value, "thumbnail_url"),
     }
 }
 

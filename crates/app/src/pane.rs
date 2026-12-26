@@ -2,7 +2,8 @@
 
 use crate::{
     card::{self, UserCard},
-    complete::{Suggestion, suggest},
+    commands::{BUILT_IN, expand},
+    complete::{Suggestion, suggest, suggest_commands},
     hub::{Channel, Hub, HubEvent, SignIn, human, parse_duration},
     keys::Complete,
     row::{Hit, Row, RowElement, RowEvents},
@@ -10,7 +11,8 @@ use crate::{
 };
 use chat_core::{
     Command,
-    helix::ModAction,
+    auth::{CHAT_MODES, CLIPS, WHISPERS},
+    helix::{ChatMode, ModAction},
     logs,
     message::{Kind, User},
     settings::Animation,
@@ -20,7 +22,7 @@ use gpui::{
     Focusable, FollowMode, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
     ListAlignment, ListState, MouseButton, ParentElement, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, anchored, deferred, div,
-    list, prelude::FluentBuilder, px,
+    list, prelude::FluentBuilder, px, relative,
 };
 use gpui_component::{
     Sizable,
@@ -481,7 +483,9 @@ impl ChatPane {
         let (text, cursor) = (input.value(), input.cursor());
         let (hub, channel) = (self.hub.read(cx), self.channel.read(cx));
         let emotes = channel.emotes.iter().chain(&hub.user_emotes);
-        let found = suggest(&text, cursor, asked, emotes, channel.people.values());
+        let moderator = hub.can_moderate(&self.login);
+        let found = suggest_commands(&text, cursor, moderator, &hub.settings.commands)
+            .or_else(|| suggest(&text, cursor, asked, emotes, channel.people.values()));
         let (replacing, suggestions) = found.unwrap_or_default();
         self.replacing = replacing;
         self.suggestions = suggestions;
@@ -522,6 +526,13 @@ impl ChatPane {
         if self.hub.read(cx).account().is_none() {
             return self.show_toast("Sign in to chat".into(), true, false, cx);
         }
+        let typed = text;
+        let hub = self.hub.read(cx);
+        let me = hub.account().map(|a| a.login.clone()).unwrap_or_default();
+        let text = match expand(&typed, &hub.settings.commands, &self.login, &me) {
+            Ok(text) => text,
+            Err(problem) => return self.show_toast(problem, true, false, cx),
+        };
         if text.chars().count() > 500 {
             let text = format!("Too long: {} of 500 characters", text.chars().count());
             return self.show_toast(text, true, false, cx);
@@ -532,11 +543,10 @@ impl ChatPane {
             }
         } else {
             let reply_to = self.reply_to.take().map(|r| r.message.borrow().id.clone());
-            let command =
-                Command::Send { channel: self.login.clone(), text: text.clone(), reply_to };
+            let command = Command::Send { channel: self.login.clone(), text, reply_to };
             self.hub.read(cx).command(command);
         }
-        self.sent.push(text);
+        self.sent.push(typed);
         self.sent_ix = None;
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
         self.suggestions.clear();
@@ -545,20 +555,91 @@ impl ChatPane {
 
     fn slash(&mut self, text: &str, cx: &mut Context<Self>) -> Result<(), String> {
         let mut words = text.split_whitespace();
-        let command = words.next().unwrap_or_default();
-        if !matches!(command, "/timeout" | "/ban" | "/unban" | "/untimeout" | "/user") {
-            return Err(format!("Unknown command {command}. Try /timeout, /ban, /unban or /user"));
+        let command = words.next().unwrap_or_default().to_lowercase();
+        let command = command.as_str();
+        let Some(known) = BUILT_IN.iter().find(|b| Some(b.name) == command.strip_prefix('/'))
+        else {
+            return Err(format!("Unknown command {command}. Write / to see them all"));
+        };
+        if known.moderator && !self.can_moderate(cx) {
+            return Err("You don't moderate this channel".into());
+        }
+        let first = words.clone().next();
+        match command {
+            "/clip" => {
+                self.may(CLIPS, cx)?;
+                self.hub.read(cx).command(Command::Clip(self.login.clone()));
+                return Ok(());
+            }
+            "/uptime" => {
+                self.hub.read(cx).command(Command::Uptime(self.login.clone()));
+                return Ok(());
+            }
+            "/w" | "/r" => {
+                self.may(WHISPERS, cx)?;
+                let to = if command == "/w" {
+                    words.next().map(|n| n.trim_start_matches('@').to_lowercase())
+                } else {
+                    let last = self.hub.read(cx).whispered.clone();
+                    Some(last.ok_or("Nobody has whispered to you since Hubbub started")?)
+                };
+                let text = words.collect::<Vec<_>>().join(" ");
+                let to = to.filter(|_| !text.is_empty());
+                let to = to.ok_or_else(|| format!("Write {command} {}", known.usage))?;
+                let channel = self.login.clone();
+                self.hub.read(cx).command(Command::Whisper { channel, to, text });
+                return Ok(());
+            }
+            "/slow" => {
+                let seconds = first.map_or(Some(30), parse_duration);
+                let seconds = seconds.filter(|s| (3..=120).contains(s));
+                let seconds = seconds.ok_or("Slow mode can be 3s to 2m")?;
+                let label = format!("Slow mode: one message every {}", human(seconds));
+                return self.chat_mode(ChatMode::Slow(Some(seconds)), label, cx);
+            }
+            "/followers" => {
+                // Like on Twitch, a bare number is minutes.
+                let bare = first.and_then(|w| w.parse::<u32>().ok());
+                let minutes = match (bare, first) {
+                    (Some(minutes), _) => Some(minutes),
+                    (_, Some(word)) => parse_duration(word).map(|s| s.div_ceil(60)),
+                    _ => Some(0),
+                };
+                let minutes = minutes.filter(|m| *m <= 129_600);
+                let minutes = minutes.ok_or("Write the length like 10m, 1h or 2d")?;
+                let label = match minutes {
+                    0 => "Only followers can write".into(),
+                    m => format!("Only followers of at least {} can write", human(m * 60)),
+                };
+                return self.chat_mode(ChatMode::Followers(Some(minutes)), label, cx);
+            }
+            _ => {}
+        }
+        let mode = match command {
+            "/slowoff" => Some((ChatMode::Slow(None), "Slow mode is off")),
+            "/followersoff" => Some((ChatMode::Followers(None), "Followers-only is off")),
+            "/subscribers" => Some((ChatMode::Subscribers(true), "Only subscribers can write")),
+            "/subscribersoff" => Some((ChatMode::Subscribers(false), "Subscribers-only is off")),
+            "/emoteonly" => Some((ChatMode::Emotes(true), "Only emotes are allowed")),
+            "/emoteonlyoff" => Some((ChatMode::Emotes(false), "Emote-only is off")),
+            "/uniquechat" => Some((ChatMode::Unique(true), "Messages can't repeat earlier ones")),
+            "/uniquechatoff" => Some((ChatMode::Unique(false), "Messages may repeat again")),
+            _ => None,
+        };
+        if let Some((mode, label)) = mode {
+            return self.chat_mode(mode, label.into(), cx);
         }
         let name = words.next().ok_or_else(|| format!("Write {command} followed by a name"))?;
         let login = name.trim_start_matches('@').to_lowercase();
+        if matches!(command, "/hide" | "/unhide") {
+            self.hide(&login, command == "/hide", cx);
+            return Ok(());
+        }
         let user = self.find_user(&login, cx);
         if command == "/user" {
             let user = user.unwrap_or(User { id: String::new(), name: login.clone(), login });
             self.open_card(user, cx);
             return Ok(());
-        }
-        if !self.can_moderate(cx) {
-            return Err("You don't moderate this channel".into());
         }
         let user =
             user.ok_or_else(|| format!("{login} hasn't written here while you were here"))?;
@@ -580,6 +661,38 @@ impl ChatPane {
             }
         }
         Ok(())
+    }
+
+    /// Those who signed in with an older Hubbub haven't allowed everything.
+    fn may(&self, scope: &str, cx: &App) -> Result<(), String> {
+        match self.hub.read(cx).account() {
+            Some(account) if account.can(scope) => Ok(()),
+            _ => Err("This needs one more permission. Sign in again in Settings, Account".into()),
+        }
+    }
+
+    fn chat_mode(
+        &self,
+        mode: ChatMode,
+        label: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.may(CHAT_MODES, cx)?;
+        self.moderate(ModAction::Mode(mode), label, cx);
+        Ok(())
+    }
+
+    fn hide(&mut self, login: &str, on: bool, cx: &mut Context<Self>) {
+        if self.hub.read(cx).account().is_some_and(|a| a.login == login) {
+            return self.show_toast("You can't hide yourself".into(), true, false, cx);
+        }
+        self.hub.update(cx, |hub, cx| hub.hide(login, on, cx));
+        let text = if on {
+            format!("Hiding {login}. Settings, Hidden brings them back")
+        } else {
+            format!("Showing {login} again")
+        };
+        self.show_toast(text, false, false, cx);
     }
 
     /// Someone seen since start, or else in the logs.
@@ -823,6 +936,10 @@ impl ChatPane {
                 let user = row.message.borrow().user.clone();
                 this.open_card(user, cx);
             }),
+            ("eye-off", "Hide this user", |this, row, _, cx| {
+                let login = row.message.borrow().user.login.clone();
+                this.hide(&login, true, cx);
+            }),
         ];
         if can_moderate {
             items.push(("trash", "Remove message", |this, row, _, cx| this.delete(&row, cx)));
@@ -948,12 +1065,13 @@ impl ChatPane {
         let length = self.input.read(cx).value().chars().count();
         let suggestions = self.suggestions.iter().enumerate().map(|(ix, suggestion)| {
             let (label, detail) = match suggestion {
-                Suggestion::Emote(e) => (e.name.clone(), e.provider.label()),
-                Suggestion::Person(name) => (name.clone(), ""),
+                Suggestion::Emote(e) => (e.name.clone(), e.provider.label().to_owned()),
+                Suggestion::Person(name) => (name.clone(), String::new()),
+                Suggestion::Command(name, hint) => (format!("/{name}"), hint.clone()),
             };
             let picture = match suggestion {
                 Suggestion::Emote(e) => Some(emote_preview(e.clone(), hub.images.clone())),
-                Suggestion::Person(_) => None,
+                Suggestion::Person(_) | Suggestion::Command(..) => None,
             };
             div()
                 .id(("suggestion", ix))
@@ -967,7 +1085,14 @@ impl ChatPane {
                 .when(ix == self.suggestion, |d| d.bg(p.raised))
                 .children(picture)
                 .child(div().flex_1().truncate().child(label))
-                .child(div().text_size(px(11.)).text_color(p.dim).child(detail))
+                .child(
+                    div()
+                        .max_w(relative(0.7))
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(p.dim)
+                        .child(detail),
+                )
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
@@ -1141,7 +1266,10 @@ impl ChatPane {
 /// Messages by people, as opposed to announcements.
 fn pickable(row: &Rc<Row>) -> bool {
     let message = row.message.borrow();
-    message.kind != Kind::Local && !message.user.login.is_empty() && !message.text.is_empty()
+    !row.hidden.get()
+        && message.kind != Kind::Local
+        && !message.user.login.is_empty()
+        && !message.text.is_empty()
 }
 
 /// A still emote for the suggestion list.

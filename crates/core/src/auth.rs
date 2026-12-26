@@ -20,7 +20,12 @@ pub const CLIENT_ID: &str = "8ag8vsnrfq568azok6nnvx8yue7kzr";
 pub const REDIRECT_PORT: u16 = 3000;
 
 const FOLLOWS: &str = "user:read:follows";
-pub const CHAT_SCOPES: &[&str] = &["user:write:chat", "user:read:emotes", FOLLOWS];
+pub const CLIPS: &str = "clips:edit";
+/// Both sending and receiving.
+pub const WHISPERS: &str = "user:manage:whispers";
+/// Slow mode, emote-only and the like.
+pub const CHAT_MODES: &str = "moderator:manage:chat_settings";
+pub const CHAT_SCOPES: &[&str] = &["user:write:chat", "user:read:emotes", FOLLOWS, CLIPS, WHISPERS];
 /// Only asked for when the user turns on mod tools.
 pub const MOD_SCOPES: &[&str] = &[
     "user:read:moderated_channels",
@@ -28,6 +33,7 @@ pub const MOD_SCOPES: &[&str] = &[
     "moderator:manage:chat_messages",
     "moderator:manage:automod",
     "moderator:manage:unban_requests",
+    CHAT_MODES,
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,12 +51,22 @@ pub struct Account {
 
 impl Account {
     pub fn can_moderate(&self) -> bool {
-        MOD_SCOPES.iter().all(|s| self.scopes.iter().any(|have| have == s))
+        // Those who turned mod tools on before chat modes came along keep the rest.
+        MOD_SCOPES.iter().filter(|s| **s != CHAT_MODES).all(|s| self.can(s))
+    }
+
+    pub fn can(&self, scope: &str) -> bool {
+        self.scopes.iter().any(|have| have == scope)
+    }
+
+    /// False when signing in again would allow something new.
+    pub fn up_to_date(&self) -> bool {
+        CHAT_SCOPES.iter().all(|s| self.can(s)) && (!self.can_moderate() || self.can(CHAT_MODES))
     }
 
     /// False for those who signed in before Hubbub asked for this.
     pub fn can_see_followed(&self) -> bool {
-        self.scopes.iter().any(|have| have == FOLLOWS)
+        self.can(FOLLOWS)
     }
 }
 

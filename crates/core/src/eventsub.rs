@@ -1,7 +1,11 @@
 //! Live moderation events (AutoMod holds and unban requests) for every channel
-//! the user moderates.
+//! the user moderates, and whispers.
 
-use crate::helix::{Channel, Helix, UnbanRequest, unban_request};
+use crate::{
+    auth::WHISPERS,
+    helix::{Channel, Helix, UnbanRequest, unban_request},
+    message::User,
+};
 use anyhow::{Result, bail};
 use futures_util::StreamExt;
 use serde_json::Value;
@@ -38,6 +42,10 @@ pub enum ModEvent {
     UnbanResolved {
         request_id: String,
     },
+    Whisper {
+        from: User,
+        text: String,
+    },
     Problem(String),
 }
 
@@ -47,8 +55,8 @@ const SUBSCRIPTIONS: [(&str, &str); 4] = [
     ("channel.unban_request.create", "1"),
     ("channel.unban_request.resolve", "1"),
 ];
-/// Twitch allows 300 subscriptions per connection.
-const MAX_CHANNELS: usize = 300 / SUBSCRIPTIONS.len();
+/// Twitch allows 300 subscriptions per connection. One is for whispers.
+const MAX_CHANNELS: usize = 299 / SUBSCRIPTIONS.len();
 
 pub async fn run(url: String, helix: Helix, events: mpsc::UnboundedSender<ModEvent>) {
     let mut backoff = Duration::from_secs(2);
@@ -120,6 +128,15 @@ async fn subscribe_all(
     session_id: &str,
     events: &mpsc::UnboundedSender<ModEvent>,
 ) -> Result<()> {
+    let account = &helix.session.account;
+    if account.can(WHISPERS)
+        && let Err(error) = helix.subscribe(session_id, "user.whisper.message", "1", None).await
+    {
+        events.send(ModEvent::Problem(format!("No whispers: {error:#}")))?;
+    }
+    if !account.can_moderate() {
+        return Ok(());
+    }
     let mut channels = helix.moderated_channels().await?;
     let total = channels.len();
     channels.truncate(MAX_CHANNELS);
@@ -131,7 +148,8 @@ async fn subscribe_all(
     let mut failed = Vec::new();
     for channel in &channels {
         for (kind, version) in SUBSCRIPTIONS {
-            if let Err(error) = helix.subscribe(session_id, kind, version, &channel.id).await {
+            if let Err(error) = helix.subscribe(session_id, kind, version, Some(&channel.id)).await
+            {
                 failed.push(format!("#{} ({error})", channel.login));
                 break;
             }
@@ -170,6 +188,14 @@ fn parse(payload: &Value) -> Option<ModEvent> {
         }),
         "automod.message.update" => ModEvent::HeldResolved { message_id: get("message_id") },
         "channel.unban_request.create" => ModEvent::UnbanRequested(unban_request(event, channel)),
+        "user.whisper.message" => ModEvent::Whisper {
+            from: User {
+                id: get("from_user_id"),
+                login: get("from_user_login"),
+                name: get("from_user_name"),
+            },
+            text: event["whisper"]["text"].as_str().unwrap_or_default().to_owned(),
+        },
         "channel.unban_request.resolve" => ModEvent::UnbanResolved { request_id: get("id") },
         _ => return None,
     })

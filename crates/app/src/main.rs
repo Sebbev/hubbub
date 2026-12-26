@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod card;
+mod commands;
 mod complete;
 mod hub;
 mod images;
@@ -15,6 +16,7 @@ mod previews;
 mod row;
 mod settings_view;
 mod stage;
+mod streaming;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -41,7 +43,7 @@ macro_rules! icons {
 const ICONS: &[(&str, &[u8])] = icons!(
     "plus" "x" "settings" "search" "at-sign" "shield" "columns-2" "external-link" "ellipsis"
     "reply" "copy" "user" "bell-off" "undo-2" "circle-x" "circle-alert" "trash" "tv" "rotate-cw"
-    "radio"
+    "radio" "bell" "eye-off"
     // The title bar asks for these by name, everywhere but on macOS.
     "window-minimize" "window-maximize" "window-restore" "window-close"
 );
@@ -118,8 +120,40 @@ fn main() {
         })
         .detach();
 
+        cx.spawn({
+            let hub = hub.clone();
+            async move |cx| {
+                loop {
+                    let auto = hub.read_with(cx, |hub, _| {
+                        hub.settings.streamer_mode == chat_core::settings::StreamerMode::Auto
+                    });
+                    if auto {
+                        let on =
+                            cx.background_executor().spawn(async { streaming::running() }).await;
+                        hub.update(cx, |hub, cx| hub.set_broadcasting(on, cx));
+                    }
+                    cx.background_executor().timer(Duration::from_secs(5)).await;
+                }
+            }
+        })
+        .detach();
+        cx.spawn({
+            let hub = hub.clone();
+            async move |cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(60)).await;
+                    hub.read_with(cx, |hub, _| hub.check_live());
+                }
+            }
+        })
+        .detach();
+
         cx.on_system_notification_response(|response, cx| {
             let channel = response.tag.to_string();
+            // Whispers belong to no chat.
+            if channel.starts_with(hub::WHISPER_TAG) {
+                return windows::open_main(cx);
+            }
             if !Hub::global(cx).read(cx).popouts.contains_key(&channel) {
                 windows::open_main(cx);
             }

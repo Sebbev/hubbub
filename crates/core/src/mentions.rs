@@ -1,6 +1,10 @@
 //! Decides which messages are about the user.
 
-use crate::settings::Notify;
+use crate::{
+    message::Message,
+    settings::{Hide, Notify},
+};
+use std::collections::HashSet;
 
 /// Whole-word, case-insensitive match for the user's names and keywords.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -10,9 +14,11 @@ pub struct Matcher {
 
 impl Matcher {
     pub fn new(signed_in_as: Option<&str>, notify: &Notify) -> Self {
-        let needles = signed_in_as
-            .into_iter()
-            .chain(notify.keywords.iter().map(String::as_str))
+        Self::words(signed_in_as.into_iter().chain(notify.keywords.iter().map(String::as_str)))
+    }
+
+    fn words<'a>(words: impl Iterator<Item = &'a str>) -> Self {
+        let needles = words
             .map(|n| n.trim().trim_start_matches('@').to_lowercase())
             .filter(|n| !n.is_empty())
             .collect();
@@ -31,6 +37,35 @@ impl Matcher {
                 !before.is_some_and(is_word) && !after.is_some_and(is_word)
             })
         })
+    }
+}
+
+/// Which messages the user doesn't want to see.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hidden {
+    users: HashSet<String>,
+    words: Matcher,
+    me: Option<String>,
+}
+
+impl Hidden {
+    pub fn new(hide: &Hide, signed_in_as: Option<&str>) -> Self {
+        Self {
+            users: hide.users.iter().cloned().collect(),
+            words: Matcher::words(hide.words.iter().map(String::as_str)),
+            me: signed_in_as.map(Into::into),
+        }
+    }
+
+    /// Never the user's own messages, nor what the app itself writes.
+    pub fn covers(&self, message: &Message) -> bool {
+        self.covers_text(&message.user.login, &message.text)
+    }
+
+    pub fn covers_text(&self, login: &str, text: &str) -> bool {
+        !login.is_empty()
+            && self.me.as_deref() != Some(login)
+            && (self.users.contains(login) || self.words.matches(text))
     }
 }
 
@@ -54,6 +89,19 @@ mod tests {
         assert!(m.matches("hey @bob!") && m.matches("BOB, hi") && m.matches("a Giveaway?"));
         assert!(!m.matches("bobby") && !m.matches("bob_2") && !m.matches("ebob"));
         assert!(!Matcher::new(None, &Notify::default()).matches("anything"));
+    }
+
+    #[test]
+    fn hides_users_and_words_but_never_me() {
+        let hide =
+            Hide { users: vec!["bot".into()], words: vec!["!drop".into(), "free gift".into()] };
+        let hidden = Hidden::new(&hide, Some("me"));
+        assert!(
+            hidden.covers_text("bot", "hi") && hidden.covers_text("ann", "get a FREE gift now")
+        );
+        assert!(hidden.covers_text("ann", "!drop me") && !hidden.covers_text("ann", "!dropped"));
+        assert!(!hidden.covers_text("me", "!drop") && !hidden.covers(&Message::local("!drop")));
+        assert!(!Hidden::default().covers_text("bot", "hi"));
     }
 
     #[test]

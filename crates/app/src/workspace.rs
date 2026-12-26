@@ -719,6 +719,15 @@ impl Workspace {
             .items_center()
             .gap(px(2.))
             .pr(px(6.))
+            .when(hub.streaming(), |d| {
+                d.child(
+                    ui::icon_button("streaming", "eye-off", "Streamer mode is on", &p)
+                        .bg(p.accent.opacity(0.3))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.show_settings(window, cx)),
+                        ),
+                )
+            })
             .child(
                 ui::icon_button("live", "radio", keys("live"), &p)
                     .on_click(cx.listener(|this, _, window, cx| this.show_live(window, cx))),

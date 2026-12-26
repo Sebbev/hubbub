@@ -1,11 +1,15 @@
 //! The settings screen. Everything takes effect at once.
 
 use crate::{
+    commands::{BUILT_IN, valid_name},
     hub::{Hub, SignIn, human, parse_duration},
     keys::{SHORTCUTS, current, pretty},
     ui::{self, Look},
 };
-use chat_core::{Command, Settings, settings::Animation};
+use chat_core::{
+    Command, Settings,
+    settings::{Animation, StreamerMode},
+};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
@@ -22,15 +26,19 @@ enum Section {
     Account,
     Appearance,
     Notifications,
+    Hidden,
+    Commands,
     Chats,
     Moderation,
     Shortcuts,
 }
 
-const SECTIONS: [(Section, &str); 6] = [
+const SECTIONS: [(Section, &str); 8] = [
     (Section::Account, "Account"),
     (Section::Appearance, "Appearance"),
-    (Section::Notifications, "Mentions"),
+    (Section::Notifications, "Notifications"),
+    (Section::Hidden, "Hidden"),
+    (Section::Commands, "Commands"),
     (Section::Chats, "Chats and logs"),
     (Section::Moderation, "Moderation"),
     (Section::Shortcuts, "Shortcuts"),
@@ -46,6 +54,12 @@ pub struct SettingsView {
     section: Section,
     font: Entity<InputState>,
     keywords: Entity<InputState>,
+    live: Entity<InputState>,
+    hidden_users: Entity<InputState>,
+    hidden_words: Entity<InputState>,
+    command_name: Entity<InputState>,
+    command_text: Entity<InputState>,
+    command_problem: Option<String>,
     quiet_from: Entity<InputState>,
     quiet_to: Entity<InputState>,
     timeouts: Entity<InputState>,
@@ -106,6 +120,15 @@ impl SettingsView {
         let keywords = field(s.notify.keywords.join(", "), "giveaway, my nickname", |s, v| {
             s.notify.keywords = list(v).map(Into::into).collect();
         });
+        let live = field(s.notify.live.join(", "), "channel names", |s, v| {
+            s.notify.live = list(v).map(Into::into).collect();
+        });
+        let hidden_users = field(s.hide.users.join(", "), "nightbot, someone", |s, v| {
+            s.hide.users = list(v).map(Into::into).collect();
+        });
+        let hidden_words = field(s.hide.words.join(", "), "!drop, free skins", |s, v| {
+            s.hide.words = list(v).map(Into::into).collect();
+        });
         let quiet_from = field(time(s.notify.quiet_from), "22:00", |s, v| {
             s.notify.quiet_from = parse_time(v).unwrap_or(s.notify.quiet_from);
         });
@@ -119,12 +142,21 @@ impl SettingsView {
                 s.moderation.timeouts = parsed;
             }
         });
+        let command_name = cx.new(|cx| InputState::new(window, cx).placeholder("hello"));
+        let command_text =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Welcome to {channel}, {1}!"));
         let layout_name = cx.new(|cx| InputState::new(window, cx).placeholder("Name this layout"));
         Self {
             hub,
             section: Section::Account,
             font,
             keywords,
+            live,
+            hidden_users,
+            hidden_words,
+            command_name,
+            command_text,
+            command_problem: None,
             quiet_from,
             quiet_to,
             timeouts,
@@ -199,12 +231,12 @@ impl SettingsView {
                 },
             )
         };
-        let state =
-            match &hub.sign_in {
-                SignIn::In(account) => {
-                    let hub = self.hub.clone();
-                    let mods = account.can_moderate();
-                    div()
+        let state = match &hub.sign_in {
+            SignIn::In(account) => {
+                let hub = self.hub.clone();
+                let mods = account.can_moderate();
+                let old = !account.up_to_date();
+                div()
                     .flex()
                     .flex_col()
                     .gap(px(10.))
@@ -214,53 +246,59 @@ impl SettingsView {
                     } else {
                         "Mod tools need a few more permissions, so they are asked for separately."
                     }))
+                    .when(old, |d| {
+                        d.child(div().text_size(px(12.5)).text_color(p.warning).child(
+                            "Clips, whispers and chat modes need permissions you haven't given yet.",
+                        ))
+                    })
                     .child(
                         div()
                             .flex()
                             .gap(px(6.))
+                            .when(old, |d| d.child(sign_in("again", "Sign in again", mods)))
                             .when(!mods, |d| d.child(sign_in("mods", "Turn on mod tools", true)))
                             .child(ui::button("out", "Sign out", Look::Plain, &p).on_click(
                                 move |_, _, cx| hub.read(cx).command(Command::SignOut),
                             )),
                     )
-                }
-                SignIn::Waiting => {
-                    let hub = self.hub.clone();
+            }
+            SignIn::Waiting => {
+                let hub = self.hub.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(if hub.read(cx).is_approving() {
+                        "Finish signing in on Twitch's page"
+                    } else {
+                        "Finish signing in with your browser"
+                    })
+                    .child(ui::button("cancel", "Cancel", Look::Plain, &p).on_click(
+                        move |_, _, cx| {
+                            hub.update(cx, |hub, cx| hub.cancel_sign_in(cx));
+                        },
+                    ))
+            }
+            other => div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .when_some(
+                    match other {
+                        SignIn::Failed(why) => Some(why.clone()),
+                        _ => None,
+                    },
+                    |d, why| d.child(div().text_color(p.danger).child(why)),
+                )
+                .child("Reading chats works without signing in. Sign in to write.")
+                .child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(if hub.read(cx).is_approving() {
-                            "Finish signing in on Twitch's page"
-                        } else {
-                            "Finish signing in with your browser"
-                        })
-                        .child(ui::button("cancel", "Cancel", Look::Plain, &p).on_click(
-                            move |_, _, cx| {
-                                hub.update(cx, |hub, cx| hub.cancel_sign_in(cx));
-                            },
-                        ))
-                }
-                other => div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .when_some(
-                        match other {
-                            SignIn::Failed(why) => Some(why.clone()),
-                            _ => None,
-                        },
-                        |d, why| d.child(div().text_color(p.danger).child(why)),
-                    )
-                    .child("Reading chats works without signing in. Sign in to write.")
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .child(sign_in("in", "Sign in with Twitch", false))
-                            .child(sign_in("in-mods", "Sign in with mod tools", true)),
-                    ),
-            };
+                        .gap(px(6.))
+                        .child(sign_in("in", "Sign in with Twitch", false))
+                        .child(sign_in("in-mods", "Sign in with mod tools", true)),
+                ),
+        };
         div().flex().flex_col().gap(px(14.)).child(state).child(self.player(cx)).into_any_element()
     }
 
@@ -370,10 +408,11 @@ impl SettingsView {
     fn notifications(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = ui::palette(cx);
         let n = self.hub.read(cx).settings.notify.clone();
+        let mode = self.hub.read(cx).settings.streamer_mode;
         div()
             .child(ui::setting(
                 "Desktop notifications",
-                "For mentions in chats you aren't looking at",
+                "For whispers, channels that go live, and mentions in chats you aren't looking at",
                 self.toggle("desktop", n.desktop, |s, on| s.notify.desktop = on),
                 &p,
             ))
@@ -381,6 +420,29 @@ impl SettingsView {
                 "Keywords",
                 "Count as mentions, like your name. Separate with commas.",
                 Input::new(&self.keywords).small().w(px(260.)),
+                &p,
+            ))
+            .child(ui::setting(
+                "Tell me when these go live",
+                "Or use the bell in the Live panel. Works while you're signed in.",
+                Input::new(&self.live).small().w(px(260.)),
+                &p,
+            ))
+            .child(ui::setting(
+                "Streamer mode",
+                "No notifications. Hides whispers, the mod queue, what removed messages said, and \
+                 people's earlier messages. Automatic means while OBS or similar runs.",
+                ui::choices(
+                    "streamer",
+                    [
+                        (StreamerMode::Auto, "Automatic".into()),
+                        (StreamerMode::On, "On".into()),
+                        (StreamerMode::Off, "Off".into()),
+                    ],
+                    &mode,
+                    &p,
+                    self.setter(|s, v| s.streamer_mode = v),
+                ),
                 &p,
             ))
             .child(ui::setting(
@@ -401,6 +463,113 @@ impl SettingsView {
                     &p,
                 ))
             })
+            .into_any_element()
+    }
+
+    fn hidden(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = ui::palette(cx);
+        div()
+            .child(ui::setting(
+                "People",
+                "Also in the menu when you right-click a message",
+                Input::new(&self.hidden_users).small().w(px(300.)),
+                &p,
+            ))
+            .child(ui::setting(
+                "Words",
+                "Whole words or phrases",
+                Input::new(&self.hidden_words).small().w(px(300.)),
+                &p,
+            ))
+            .child(div().pt(px(12.)).text_size(px(12.)).text_color(p.dim).child(
+                "Separate with commas. Their messages disappear from every chat and don't count \
+                 or notify, but they are still in your chat logs.",
+            ))
+            .into_any_element()
+    }
+
+    fn add_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.command_text.read(cx).value().trim().to_owned();
+        let name = valid_name(&self.command_name.read(cx).value());
+        let name = name.and_then(|name| match text.is_empty() {
+            true => Err("Write what it should send".into()),
+            false => Ok(name),
+        });
+        match name {
+            Ok(name) => {
+                self.hub.update(cx, |hub, cx| {
+                    hub.change(cx, |s| drop(s.commands.insert(name, text)));
+                });
+                self.command_problem = None;
+                for input in [&self.command_name, &self.command_text] {
+                    input.update(cx, |input, cx| input.set_value("", window, cx));
+                }
+            }
+            Err(problem) => self.command_problem = Some(problem),
+        }
+        cx.notify();
+    }
+
+    fn commands(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = ui::palette(cx);
+        let own = self.hub.read(cx).settings.commands.clone();
+        let line = |name: String, text: String| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .py(px(3.))
+                .child(div().w(px(130.)).flex_none().truncate().child(format!("/{name}")))
+                .child(div().flex_1().min_w(px(0.)).truncate().text_color(p.dim).child(text))
+        };
+        let own = own.into_iter().enumerate().map(|(ix, (name, text))| {
+            let hub = self.hub.clone();
+            line(name.clone(), text).child(
+                ui::icon_button(("command", ix), "trash", "Remove command", &p).on_click(
+                    move |_, _, cx| {
+                        hub.update(cx, |hub, cx| {
+                            hub.change(cx, |s| drop(s.commands.remove(&name)));
+                        });
+                    },
+                ),
+            )
+        });
+        let own: Vec<_> = own.collect();
+        let built_in = BUILT_IN.iter().map(|b| {
+            let name = format!("{} {}", b.name, b.usage);
+            line(name, format!("{}{}", b.hint, if b.moderator { " (moderators)" } else { "" }))
+        });
+        let title = |text: &'static str| {
+            div().pt(px(12.)).pb(px(6.)).font_weight(FontWeight::BOLD).child(text)
+        };
+        div()
+            .child(title("Your own"))
+            .children(own)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .pt(px(6.))
+                    .child(Input::new(&self.command_name).small().w(px(130.)))
+                    .child(div().flex_1().child(Input::new(&self.command_text).small()))
+                    .child(
+                        ui::button("add-command", "Add", Look::Plain, &p).on_click(
+                            cx.listener(|this, _, window, cx| this.add_command(window, cx)),
+                        ),
+                    ),
+            )
+            .children(
+                self.command_problem
+                    .clone()
+                    .map(|t| div().pt(px(6.)).text_color(p.danger).child(t)),
+            )
+            .child(div().pt(px(8.)).text_size(px(12.)).text_color(p.dim).child(
+                "{1} is the first word you write after the command, {1+} everything from there on, \
+                 {channel} the chat and {me} your name. It can also start another command, such as \
+                 /timeout {1} 10m.",
+            ))
+            .child(title("Built in"))
+            .children(built_in)
             .into_any_element()
     }
 
@@ -611,6 +780,8 @@ impl Render for SettingsView {
             Section::Account => self.account(cx),
             Section::Appearance => self.appearance(cx),
             Section::Notifications => self.notifications(cx),
+            Section::Hidden => self.hidden(cx),
+            Section::Commands => self.commands(cx),
             Section::Chats => self.chats(cx),
             Section::Moderation => self.moderation(cx),
             Section::Shortcuts => self.shortcuts(cx),

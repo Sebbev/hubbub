@@ -1,12 +1,20 @@
-//! Suggestions while typing: `:name` for emotes, `@name` for people, Tab for both.
+//! Suggestions while typing: `:name` for emotes, `@name` for people, Tab for both,
+//! and `/name` for commands.
 
+use crate::commands::BUILT_IN;
 use chat_core::{Emote, message::User};
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Suggestion {
     Emote(Arc<Emote>),
     Person(String),
+    /// Its name, and what it does.
+    Command(String, String),
 }
 
 impl Suggestion {
@@ -14,11 +22,37 @@ impl Suggestion {
         match self {
             Self::Emote(emote) => format!("{} ", emote.name),
             Self::Person(name) => format!("@{name} "),
+            Self::Command(name, _) => format!("/{name} "),
         }
     }
 }
 
 const LIMIT: usize = 8;
+
+/// Commands that start with what is written. None once one is written in full,
+/// so that Enter runs it.
+pub fn suggest_commands(
+    text: &str,
+    cursor: usize,
+    moderator: bool,
+    own: &BTreeMap<String, String>,
+) -> Option<(Range<usize>, Vec<Suggestion>)> {
+    let written = text.get(..cursor)?.strip_prefix('/')?.to_lowercase();
+    let own = own.iter().map(|(name, text)| (name.as_str(), text.clone()));
+    let built_in = BUILT_IN.iter().filter(|b| moderator || !b.moderator);
+    let built_in = built_in.map(|b| {
+        let usage = if b.usage.is_empty() { String::new() } else { format!("{}: ", b.usage) };
+        (b.name, format!("{usage}{}", b.hint))
+    });
+    let mut found: Vec<_> =
+        own.chain(built_in).filter(|(name, _)| name.starts_with(&written)).collect();
+    if found.is_empty() || found.iter().any(|(name, _)| *name == written) {
+        return None;
+    }
+    found.truncate(LIMIT);
+    let found = found.into_iter().map(|(name, hint)| Suggestion::Command(name.into(), hint));
+    Some((0..cursor, found.collect()))
+}
 
 /// `asked` is true when the user pressed Tab rather than just typing.
 pub fn suggest<'a>(
@@ -87,6 +121,20 @@ mod tests {
         });
         suggest(text, text.len(), asked, emotes.iter(), people.iter())
             .map(|(r, s)| (r, s.iter().map(|s| s.insert().trim().to_owned()).collect()))
+    }
+
+    #[test]
+    fn suggests_commands() {
+        let own = BTreeMap::from([("clap".to_string(), "Bravo!".to_string())]);
+        let run = |text: &str, moderator| {
+            let found = suggest_commands(text, text.len(), moderator, &own)?.1;
+            Some(found.iter().map(|s| s.insert().trim().to_owned()).collect::<Vec<_>>())
+        };
+        assert_eq!(run("/CL", false).unwrap(), ["/clap", "/clip"]);
+        assert_eq!(run("/clip", false), None, "ready to run");
+        assert_eq!(run("/slo", false), None, "not for everyone");
+        assert_eq!(run("/slo", true).unwrap(), ["/slow", "/slowoff"]);
+        assert_eq!((run("/w eve", true), run("clip", true)), (None, None));
     }
 
     #[test]

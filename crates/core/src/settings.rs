@@ -15,6 +15,10 @@ pub struct Settings {
     pub keep_running_in_background: Option<bool>,
     pub appearance: Appearance,
     pub notify: Notify,
+    pub hide: Hide,
+    pub streamer_mode: StreamerMode,
+    /// The user's own commands: name without the slash, to what it writes.
+    pub commands: BTreeMap<String, String>,
     pub logs: Logs,
     pub moderation: Moderation,
     pub performance: Performance,
@@ -33,6 +37,9 @@ impl Default for Settings {
             keep_running_in_background: None,
             appearance: Appearance::default(),
             notify: Notify::default(),
+            hide: Hide::default(),
+            streamer_mode: StreamerMode::default(),
+            commands: BTreeMap::new(),
             logs: Logs::default(),
             moderation: Moderation::default(),
             performance: Performance::default(),
@@ -92,6 +99,8 @@ pub struct Notify {
     pub desktop: bool,
     /// Extra words that count as a mention, besides the signed-in name.
     pub keywords: Vec<String>,
+    /// Channels to tell about when they go live.
+    pub live: Vec<String>,
     pub quiet_hours: bool,
     /// Minutes after midnight, local time.
     pub quiet_from: u32,
@@ -103,11 +112,32 @@ impl Default for Notify {
         Self {
             desktop: true,
             keywords: Vec::new(),
+            live: Vec::new(),
             quiet_hours: false,
             quiet_from: 22 * 60,
             quiet_to: 8 * 60,
         }
     }
+}
+
+/// Messages that are left out of the chats. They are still logged.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hide {
+    pub users: Vec<String>,
+    /// Whole words or phrases.
+    pub words: Vec<String>,
+}
+
+/// Keeps what viewers shouldn't see off the screen, and notifications quiet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamerMode {
+    /// While a program for streaming runs.
+    #[default]
+    Auto,
+    On,
+    Off,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -216,6 +246,13 @@ impl Settings {
         }
         self.performance.history = self.performance.history.clamp(100, 10_000);
         self.performance.emote_memory_mb = self.performance.emote_memory_mb.clamp(32, 4096);
+        for logins in [&mut self.hide.users, &mut self.notify.live] {
+            for login in logins.iter_mut() {
+                *login = login.trim().trim_start_matches(['@', '#']).to_lowercase();
+            }
+            let mut seen = std::collections::HashSet::new();
+            logins.retain(|login| !login.is_empty() && seen.insert(login.clone()));
+        }
         self.notify.quiet_from %= 24 * 60;
         self.notify.quiet_to %= 24 * 60;
         // Twitch caps timeouts at two weeks.

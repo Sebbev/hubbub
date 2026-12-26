@@ -32,7 +32,8 @@ impl Render for MentionsPanel {
         let p = ui::palette(cx);
         let hub = Hub::global(cx);
         let signed_in = hub.read(cx).account().is_some();
-        let items: Vec<_> = hub.read(cx).mentions.iter().cloned().collect();
+        let mentions = hub.read(cx).mentions.iter().filter(|m| !m.row.hidden.get());
+        let items: Vec<_> = mentions.cloned().collect();
         let hover = p.raised;
         let rows = items.iter().enumerate().map(|(ix, mention)| {
             let message = mention.row.message.borrow();
@@ -106,7 +107,12 @@ impl QueuePanel {
         if modifiers.platform || modifiers.control || modifiers.alt {
             return;
         }
-        let queue = &Hub::global(cx).read(cx).queue;
+        let hub = Hub::global(cx).read(cx);
+        // Nobody should decide on what they can't see.
+        if hub.streaming() {
+            return;
+        }
+        let queue = &hub.queue;
         let Some(item) = queue.get(self.picked).cloned() else { return };
         let last = queue.len() - 1;
         match event.keystroke.key.as_str() {
@@ -130,7 +136,9 @@ impl Render for QueuePanel {
         let hub = Hub::global(cx).read(cx);
         let account = hub.account();
         let can_moderate = account.is_some_and(|a| a.can_moderate());
-        let (queue, problem) = (hub.queue.clone(), hub.queue_problem.clone());
+        let waiting = hub.queue.len();
+        let queue = if hub.streaming() { Vec::new() } else { hub.queue.clone() };
+        let (problem, streaming) = (hub.queue_problem.clone(), hub.streaming());
         let covered = hub.moderated.len();
         self.picked = self.picked.min(queue.len().saturating_sub(1));
         let items = queue.iter().enumerate().map(|(ix, item)| {
@@ -193,6 +201,11 @@ impl Render for QueuePanel {
         });
         let items: Vec<_> = items.collect();
         let empty = items.is_empty().then(|| match (can_moderate, covered) {
+            (true, _) if streaming => ui::empty(
+                "Hidden while you stream",
+                format!("{waiting} waiting. Turn off streamer mode in Settings, Notifications to see them."),
+                &p,
+            ),
             (true, 0) => ui::empty("Loading your channels…", "", &p),
             (true, n) => ui::empty(
                 "All clear",

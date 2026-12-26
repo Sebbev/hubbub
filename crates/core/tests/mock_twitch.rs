@@ -5,7 +5,7 @@ use chat_core::{
     auth::{InMemory, Session, SignIn, TokenStore, Tokens},
     badges::Badge,
     eventsub::ModEvent,
-    helix::{Helix, LiveList, ModAction},
+    helix::{ChatMode, Helix, LiveList, ModAction},
     logs,
     settings::Paths,
 };
@@ -104,6 +104,21 @@ fn answer(call: &str, body: &str, authorized: bool) -> (u16, Value) {
         };
         let version = json!({"id": "12", "title": title, "image_url_2x": "2", "image_url_4x": "4"});
         return (200, json!({"data": [{"set_id": "subscriber", "versions": [version]}]}));
+    }
+    if call.contains("/streams?user_login=ann") {
+        let stream = json!({"user_login": "ann", "started_at": "2026-01-02T03:04:05Z"});
+        return (200, json!({"data": [stream]}));
+    }
+    if call.starts_with("POST /helix/clips") {
+        return (200, json!({"data": [{"id": "x", "edit_url": "https://clips.twitch.tv/x/edit"}]}));
+    }
+    if call.contains("/users?login=") {
+        let data = if call.ends_with("=eve") {
+            json!([{"id": "9", "display_name": "Eve"}])
+        } else {
+            json!([])
+        };
+        return (200, json!({"data": data}));
     }
     if call.contains("/streams") {
         let stream = |login: &str| {
@@ -214,6 +229,10 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         });
         let held = json!({"subscription": {"type": "automod.message.hold"}, "event": event});
         ws.send(send("notification", held)).await.unwrap();
+        let event = json!({"from_user_id": "9", "from_user_login": "eve", "from_user_name": "Eve",
+                           "whisper_id": "w", "whisper": {"text": "psst"}});
+        let whisper = json!({"subscription": {"type": "user.whisper.message"}, "event": event});
+        ws.send(send("notification", whisper)).await.unwrap();
         while ws.next().await.is_some() {}
     }));
 
@@ -272,6 +291,12 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
             })
             .await;
         }
+        let whisper = until(&mut rx, |e| match e {
+            Event::Whisper { from, text } => Some((from.name, text)),
+            _ => None,
+        })
+        .await;
+        assert_eq!(whisper, ("Eve".into(), "psst".into()));
         assert_eq!(held.unwrap().reason, "aggression, level 2");
         assert_eq!(request.unwrap().channel.login, "ann");
 
@@ -337,6 +362,47 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         });
         until(&mut rx, |e| matches!(e, Event::Done { .. }).then_some(())).await;
 
+        let mode = ModAction::Mode(ChatMode::Slow(Some(30)));
+        engine.send(Command::Moderate {
+            channel: "ann".into(),
+            channel_id: None,
+            action: mode,
+            label: "x".into(),
+        });
+        until(&mut rx, |e| matches!(e, Event::Done { .. }).then_some(())).await;
+
+        engine.send(Command::Uptime("ann".into()));
+        engine.send(Command::Clip("ann".into()));
+        engine.send(Command::CheckLive(vec!["ann".into(), "not a name".into()]));
+        let whisper =
+            |to: &str| Command::Whisper { channel: "ann".into(), to: to.into(), text: "hi".into() };
+        engine.send(whisper("eve"));
+        engine.send(whisper("nobody"));
+        let (mut left, mut failure) = (4, None);
+        while left > 0 || failure.is_none() {
+            until(&mut rx, |e| {
+                match e {
+                    Event::Uptime { since, .. } => {
+                        assert_eq!(since.unwrap(), "2026-01-02T03:04:05Z");
+                    }
+                    Event::Clipped { url, .. } => assert_eq!(url, "https://clips.twitch.tv/x/edit"),
+                    Event::OnAir { asked, streams } => {
+                        assert_eq!((asked.len(), streams[0].login.as_str()), (2, "ann"));
+                    }
+                    Event::Whispered { to, .. } => assert_eq!(to, "Eve"),
+                    Event::Failed { text, .. } => {
+                        failure = Some(text);
+                        return Some(());
+                    }
+                    _ => return None,
+                }
+                left -= 1;
+                Some(())
+            })
+            .await;
+        }
+        assert_eq!(failure.unwrap(), "There is nobody called nobody");
+
         // Opening a chat again brings back what was said, before anything new.
         engine.send(Command::SetChannels(BTreeSet::new()));
         engine.send(Command::SetChannels(BTreeSet::from(["ann".into()])));
@@ -368,9 +434,12 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
     assert_eq!(sent["reply_parent_message_id"], "m1");
     let ban = body("POST /helix/moderation/bans?broadcaster_id=77&moderator_id=1");
     assert_eq!(ban["data"], json!({"user_id": "9", "duration": 600, "reason": "spam"}));
+    let slow = body("PATCH /helix/chat/settings?broadcaster_id=77&moderator_id=1");
+    assert_eq!(*slow, json!({"slow_mode": true, "slow_mode_wait_time": 30}));
+    assert_eq!(body("POST /helix/whispers?from_user_id=1&to_user_id=9")["message"], "hi");
     assert!(!seen.iter().any(|(c, _)| c.contains("/public/")), "signed in, so Twitch is asked");
-    // Four event types for my own channel and for ann.
-    assert_eq!(seen.iter().filter(|(c, _)| c.contains("eventsub/subscriptions")).count(), 8);
+    // Four event types for my own channel and for ann, and whispers.
+    assert_eq!(seen.iter().filter(|(c, _)| c.contains("eventsub/subscriptions")).count(), 9);
 
     engine.flush_logs();
     let logged =
