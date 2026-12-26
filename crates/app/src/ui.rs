@@ -2,9 +2,9 @@
 
 use crate::{hub::Hub, theme::Palette};
 use gpui::{
-    AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Svg, div,
-    prelude::FluentBuilder, px, svg,
+    AnyElement, App, AssetSource, Div, ElementId, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Svg,
+    div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::tooltip::Tooltip;
 
@@ -13,7 +13,9 @@ pub fn palette(cx: &App) -> Palette {
 }
 
 pub fn icon(name: &str, color: Hsla) -> Svg {
-    svg().path(format!("icons/{name}.svg")).size(px(15.)).flex_none().text_color(color)
+    let path = format!("icons/{name}.svg");
+    debug_assert!(crate::Assets.load(&path).is_ok_and(|i| i.is_some()), "{path} isn't built in");
+    svg().path(path).size(px(15.)).flex_none().text_color(color)
 }
 
 pub fn icon_button(

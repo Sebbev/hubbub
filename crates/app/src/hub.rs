@@ -4,6 +4,7 @@
 use crate::{
     images::ImageStore,
     keys,
+    my_stream::Own,
     player::Player,
     previews::Previews,
     row::{self, Row, RowStyle},
@@ -11,7 +12,7 @@ use crate::{
 };
 use chat_core::{
     Command, Emote, EmoteIndex, Event, Message, MessageLog, Settings,
-    auth::Account,
+    auth::{Account, Tools},
     badges::BadgeIndex,
     eventsub::{Held, ModEvent},
     helix::{Channel as TwitchChannel, LiveList, ModAction, Stream, UnbanRequest},
@@ -194,7 +195,7 @@ pub struct Hub {
     pub live_problem: Option<String>,
     pub previews: Rc<RefCell<Previews>>,
     air: HashMap<String, Air>,
-    hidden: Rc<Hidden>,
+    pub hidden: Rc<Hidden>,
     /// Whether a program for streaming runs.
     broadcasting: bool,
     was_streaming: bool,
@@ -218,6 +219,7 @@ pub struct Hub {
     pub main_window: Option<AnyWindowHandle>,
     pub popouts: HashMap<String, AnyWindowHandle>,
     pub player: Player,
+    pub own: Own,
 }
 
 impl EventEmitter<HubEvent> for Hub {}
@@ -282,6 +284,7 @@ impl Hub {
                 animating: false,
                 main_window: None,
                 popouts: HashMap::new(),
+                own: Own::default(),
             };
             hub.was_streaming = hub.streaming();
             hub.update_hidden(cx);
@@ -305,9 +308,9 @@ impl Hub {
         }
     }
 
-    pub fn start_sign_in(&mut self, moderator: bool, cx: &mut Context<Self>) {
+    pub fn start_sign_in(&mut self, tools: Tools, cx: &mut Context<Self>) {
         self.sign_in = SignIn::Waiting;
-        self.command(Command::SignIn { moderator });
+        self.command(Command::SignIn(tools));
         cx.notify();
     }
 
@@ -767,6 +770,10 @@ impl Hub {
             }
             Event::OpenBrowser(url) => self.open_approval(url, cx),
             Event::SignedIn(account) => {
+                // Signing in again as the same person keeps what is known.
+                if self.own.whose != account.id {
+                    self.own.restart(account.id.clone());
+                }
                 self.sign_in = SignIn::In(account);
                 self.update_hidden(cx);
                 self.check_live();
@@ -785,6 +792,7 @@ impl Hub {
                 self.air.clear();
                 self.whispered = None;
                 self.held_whispers.clear();
+                self.own.restart(String::new());
                 self.update_hidden(cx);
             }
             Event::OnAir { asked, streams } => self.on_air(asked, streams, cx),
@@ -822,6 +830,11 @@ impl Hub {
                 }
             },
             Event::ModQueue(event) => self.mod_event(event),
+            event @ (Event::MyStream(_)
+            | Event::StreamEdited { .. }
+            | Event::Categories { .. }
+            | Event::Marked(_)
+            | Event::PastActivity(_)) => self.own_event(event),
             Event::Done { channel, action, label } => self.done(channel, action, label, cx),
             Event::Failed { channel, action, text } => {
                 // Put a queue item back if deciding on it failed.
@@ -833,6 +846,10 @@ impl Hub {
                 {
                     self.queue.push(self.resolving.remove(at));
                     self.queue_problem = Some(text.clone());
+                }
+                // The panel shows it, as that chat may not even be open.
+                if action.is_some_and(|a| self.own_mode(&channel, &a).is_some()) {
+                    self.own.problem = Some(text.clone());
                 }
                 self.notice(channel, text, true, cx);
             }
@@ -871,6 +888,10 @@ impl Hub {
 
     fn done(&mut self, channel: String, action: ModAction, label: String, cx: &mut Context<Self>) {
         let mut can_undo = false;
+        if let Some(mode) = self.own_mode(&channel, &action) {
+            self.own.problem = None;
+            self.own.stream.iter_mut().for_each(|s| s.modes.set(mode));
+        }
         match action {
             ModAction::Timeout { user_id, .. } | ModAction::Ban { user_id, .. } => {
                 let known = self.moderated.iter().find(|c| c.login == channel);
@@ -903,6 +924,8 @@ impl Hub {
                 self.queue.retain(|i| i.id() != id);
             }
             ModEvent::Problem(text) => self.queue_problem = Some(text),
+            ModEvent::Activity(activity) => self.new_activity(activity),
+            ModEvent::Feed(state) => self.feed_works(state),
             // Comes as an event of its own.
             ModEvent::Whisper { .. } => {}
         }

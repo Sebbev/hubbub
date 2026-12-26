@@ -9,10 +9,11 @@ use crate::{
 };
 use chat_core::{
     Command, Event, Message, Settings,
-    auth::{Account, CHAT_MODES, CHAT_SCOPES, CLIPS, MOD_SCOPES, WHISPERS},
+    activity::{Activity, What},
+    auth::{Account, CHAT_MODES, CHAT_SCOPES, CLIPS, MOD_SCOPES, Tools, WHISPERS},
     badges::{Badge, BadgeIndex},
     eventsub::{Held, ModEvent},
-    helix::{Channel, ChatMode, LiveList, ModAction, Stream},
+    helix::{Category, Channel, ChatMode, LiveList, ModAction, Modes, MyStream, OnAir, Stream},
     message::User,
     settings::{Paths, StreamerMode, Tab},
 };
@@ -28,6 +29,12 @@ use player_link::{
 };
 use std::{cell::RefCell, collections::BTreeSet, fs, path::PathBuf, rc::Rc};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+
+fn did(id: &str, login: &str, what: What) -> Event {
+    let user = User { id: format!("id-{login}"), login: login.into(), name: login.into() };
+    let activity = Activity { id: id.into(), user, at_ms: chat_core::now_ms(), what };
+    Event::ModQueue(ModEvent::Activity(activity))
+}
 
 struct App<'a> {
     cx: &'a mut VisualTestContext,
@@ -599,7 +606,7 @@ fn one_sign_in_covers_chat_and_player(cx: &mut TestAppContext) {
     let player = FakePlayer::install(&mut app);
     let url = "https://id.twitch.tv/oauth2/authorize?x=1".to_owned();
     let ask = |app: &mut App| {
-        app.hub.update(app.cx, |hub, cx| hub.start_sign_in(false, cx));
+        app.hub.update(app.cx, |hub, cx| hub.start_sign_in(Tools::default(), cx));
         app.sent.borrow_mut().clear();
         app.event(Event::OpenBrowser(url.clone()));
     };
@@ -821,7 +828,7 @@ fn signing_in_takes_over_the_window_and_gives_it_back(cx: &mut TestAppContext) {
     assert!(app.hub.read_with(app.cx, |h, _| h.player.signed_in && !h.player.signing_in));
 
     // Going back to the stream instead of approving gives up on that.
-    app.hub.update(app.cx, |hub, cx| hub.start_sign_in(false, cx));
+    app.hub.update(app.cx, |hub, cx| hub.start_sign_in(Tools::default(), cx));
     app.event(Event::OpenBrowser("https://id.twitch.tv/x".into()));
     assert_eq!(page.loaded(), ["https://id.twitch.tv/x"]);
     app.view.update(app.cx, |view, cx| view.leave_stage(cx));
@@ -927,7 +934,10 @@ fn followed_channels_need_their_permission(cx: &mut TestAppContext) {
     let at = app.cx.debug_bounds("live-sign-in").expect("a way to allow it").center();
     app.cx.simulate_click(at, Modifiers::default());
     let sent = app.sent.borrow();
-    assert!(matches!(sent.last(), Some(Command::SignIn { moderator: true })), "keeps mod tools");
+    assert!(
+        matches!(sent.last(), Some(Command::SignIn(Tools { moderator: true, .. }))),
+        "keeps mod tools"
+    );
 }
 
 #[gpui::test]
@@ -1126,4 +1136,118 @@ fn streamer_mode_keeps_things_private(cx: &mut TestAppContext) {
     app.hub.update(app.cx, |h, cx| h.change(cx, |s| s.streamer_mode = StreamerMode::Off));
     app.hub.update(app.cx, |h, cx| h.set_broadcasting(true, cx));
     assert!(!app.hub.read_with(app.cx, |h, _| h.streaming()));
+}
+
+#[gpui::test]
+fn streamers_run_their_stream_from_a_panel(cx: &mut TestAppContext) {
+    let mut app = start("stream", &[&["ann"]], cx);
+    let click = |app: &mut App, what: &'static str| {
+        app.draw();
+        let at = app.cx.debug_bounds(what).unwrap_or_else(|| panic!("no {what}")).center();
+        app.cx.simulate_click(at, Modifiers::default());
+        app.cx.run_until_parked();
+    };
+    app.sign_in();
+    app.keys("main-shift-s");
+    app.sent.borrow_mut().clear();
+    click(&mut app, "stream-tools");
+    let both = Tools { moderator: true, streamer: true };
+    assert!(matches!(app.sent.borrow().last(), Some(Command::SignIn(t)) if *t == both));
+
+    let scopes = both.scopes().iter().map(|s| s.to_string()).collect();
+    app.event(Event::SignedIn(Account { id: "me".into(), login: "me".into(), scopes }));
+    let asked =
+        |app: &App| app.sent.borrow().iter().filter(|c| matches!(c, Command::LoadMyStream)).count();
+    assert_eq!(asked(&app), 1, "the open panel goes on by itself");
+    let stream = MyStream {
+        title: "Old".into(),
+        category: Category { id: "7".into(), name: "Chess".into() },
+        on_air: Some(OnAir { since: "2026-01-02T03:04:05Z".into(), viewers: 3 }),
+        modes: Modes { slow: Some(30), ..Default::default() },
+    };
+    app.event(Event::MyStream(Ok(stream.clone())));
+
+    // A new title and category. A refresh meanwhile leaves the writing alone.
+    let edits = |app: &App| {
+        let edit = |c| match c {
+            Command::EditStream { title, category } => Some((title, category.map(|c| c.id))),
+            _ => None,
+        };
+        app.sent.borrow_mut().drain(..).filter_map(edit).collect::<Vec<_>>()
+    };
+    click(&mut app, "stream-title");
+    app.keys("main-a");
+    app.write("New");
+    app.event(Event::MyStream(Ok(stream.clone())));
+    click(&mut app, "stream-category");
+    app.keys("main-a");
+    app.write("fact");
+    app.keys("enter");
+    assert!(edits(&app).is_empty(), "not a category yet");
+    let found = vec![Category { id: "8".into(), name: "Factorio".into() }];
+    app.event(Event::Categories { query: "fact".into(), found });
+    app.keys("enter enter");
+    let edit = (Some("New".to_owned()), Some("8".to_owned()));
+    assert_eq!(edits(&app), [edit]);
+    app.keys("enter");
+    assert!(edits(&app).is_empty(), "one at a time");
+    app.event(Event::StreamEdited {
+        title: Some("New".into()),
+        category: Some(Category { id: "8".into(), name: "Factorio".into() }),
+        result: Ok(()),
+    });
+    app.keys("enter");
+    assert!(edits(&app).is_empty(), "nothing left to save");
+
+    // Chat modes are switches, and follow Twitch's answer.
+    click(&mut app, "mode-Slow");
+    let off = ModAction::Mode(ChatMode::Slow(None));
+    assert_eq!(app.moderated(), [("me".into(), off.clone())]);
+    app.event(Event::Done { channel: "me".into(), action: off, label: "x".into() });
+    click(&mut app, "mode-Slow");
+    let on = ModAction::Mode(ChatMode::Slow(Some(30)));
+    assert_eq!(app.moderated(), [("me".into(), on.clone())]);
+    let no = Event::Failed { channel: "me".into(), action: Some(on), text: "No".into() };
+    app.event(no);
+    assert_eq!(app.hub.read_with(app.cx, |h, _| h.own.problem.clone()), Some("No".into()));
+}
+
+#[gpui::test]
+fn activity_waits_until_it_is_seen(cx: &mut TestAppContext) {
+    let mut app = start("activity", &[&["ann"]], cx);
+    let scopes = Tools { moderator: false, streamer: true }.scopes();
+    let scopes: Vec<_> = scopes.iter().map(|s| s.to_string()).collect();
+    let account = |id: &str| Account { id: id.into(), login: id.into(), scopes: scopes.clone() };
+    app.event(Event::SignedIn(account("me")));
+    app.hub.update(app.cx, |hub, cx| hub.hide("troll", true, cx));
+    let state = |app: &App| app.hub.read_with(app.cx, |h, _| (h.own.unseen, h.own.feed.len()));
+
+    let past = Activity {
+        id: "0".into(),
+        user: User::default(),
+        at_ms: 5,
+        what: What::Raided { viewers: 2 },
+    };
+    app.event(Event::PastActivity(vec![past]));
+    app.event(did("1", "eve", What::Followed));
+    app.event(did("1", "eve", What::Followed));
+    app.event(did("2", "troll", What::Followed));
+    assert_eq!(state(&app), (1, 3), "only what is new, once, and nobody hidden");
+
+    app.keys("main-shift-s");
+    app.event(did("3", "bob", What::Cheered { bits: 5, text: "gg".into() }));
+    assert_eq!(state(&app), (0, 4), "it is on screen");
+    app.draw();
+    let at = app.cx.debug_bounds("activity-0").expect("the newest").center();
+    app.cx.simulate_click(at, Modifiers::default());
+    app.cx.run_until_parked();
+    assert_eq!(app.pane().read_with(app.cx, |p, _| p.login.clone()), "me", "their card is there");
+    app.keys("main-shift-s");
+    app.event(did("4", "bob", What::Followed));
+    assert_eq!(state(&app), (1, 5), "closed again");
+
+    app.event(Event::SignedIn(account("me")));
+    assert_eq!(state(&app), (1, 5), "the same person signed in again");
+    app.event(Event::SignedIn(account("other")));
+    assert_eq!(state(&app), (0, 0));
 }

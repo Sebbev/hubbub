@@ -9,6 +9,7 @@ mod images;
 mod instance;
 mod keys;
 mod live;
+mod my_stream;
 mod pane;
 mod panels;
 mod player;
@@ -41,6 +42,7 @@ macro_rules! icons {
 }
 
 const ICONS: &[(&str, &[u8])] = icons!(
+    "clapperboard" "bookmark" "heart" "star" "gift" "gem" "users" "sparkles"
     "plus" "x" "settings" "search" "at-sign" "shield" "columns-2" "external-link" "ellipsis"
     "reply" "copy" "user" "bell-off" "undo-2" "circle-x" "circle-alert" "trash" "tv" "rotate-cw"
     "radio" "bell" "eye-off"

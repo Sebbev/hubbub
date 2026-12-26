@@ -131,6 +131,44 @@ async fn eventsub(stream: TcpStream) {
     let frame = |kind: &str, payload: Value| {
         Ws::text(json!({"metadata": {"message_type": kind}, "payload": payload}).to_string())
     };
+    let who = |n: usize, more: Value| {
+        let mut event = json!({"user_id": format!("{}", 100 + n), "user_name": PEOPLE[n],
+                               "user_login": PEOPLE[n].to_lowercase()});
+        event.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        event
+    };
+    // What people do for the user's own channel, one every few seconds.
+    let feed = [
+        ("channel.follow", who(1, json!({}))),
+        ("channel.subscribe", who(3, json!({"tier": "1000", "is_gift": false}))),
+        (
+            "channel.cheer",
+            who(9, json!({"bits": 500, "message": "Cheer500 what a run, well played!"})),
+        ),
+        ("channel.subscription.gift", who(6, json!({"tier": "1000", "total": 5}))),
+        (
+            "channel.raid",
+            json!({"from_broadcaster_user_id": "ann", "from_broadcaster_user_login": "ann",
+                   "from_broadcaster_user_name": "ann", "viewers": 1843}),
+        ),
+        (
+            "channel.channel_points_custom_reward_redemption.add",
+            who(
+                10,
+                json!({"user_input": "Play something from the nineties",
+                           "reward": {"title": "Pick the next song", "cost": 2000}}),
+            ),
+        ),
+        (
+            "channel.subscription.message",
+            who(
+                4,
+                json!({"tier": "2000", "cumulative_months": 15,
+                          "message": {"text": "Fifteen months already!"}}),
+            ),
+        ),
+        ("channel.cheer", json!({"is_anonymous": true, "bits": 100, "message": "Cheer100"})),
+    ];
     let session = json!({"session": {"id": "s", "keepalive_timeout_seconds": 10}});
     ws.send(frame("session_welcome", session)).await.ok();
     sleep(Duration::from_secs(1)).await;
@@ -152,6 +190,15 @@ async fn eventsub(stream: TcpStream) {
         });
         let payload = json!({"subscription": {"type": "automod.message.hold"}, "event": event});
         ws.send(frame("notification", payload)).await.ok();
+    }
+    for (n, (kind, event)) in feed.into_iter().enumerate() {
+        sleep(Duration::from_secs(1)).await;
+        let id = format!("activity-{}-{n}", chat_core::now_ms());
+        let message = json!({
+            "metadata": {"message_type": "notification", "message_id": id},
+            "payload": {"subscription": {"type": kind}, "event": event}
+        });
+        ws.send(Ws::text(message.to_string())).await.ok();
     }
     loop {
         sleep(Duration::from_secs(8)).await;
@@ -216,8 +263,7 @@ async fn http(mut stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
     if call.contains("/oauth2/token") {
         answer = Some(json!({"access_token": "good", "refresh_token": "once"}));
     } else if call.contains("/oauth2/validate") {
-        let scopes: Vec<_> =
-            chat_core::auth::CHAT_SCOPES.iter().chain(chat_core::auth::MOD_SCOPES).collect();
+        let scopes = chat_core::auth::Tools { moderator: true, streamer: true }.scopes();
         answer = Some(json!({"login": "me", "user_id": "me", "scopes": scopes}));
     } else if call.contains("/chat/badges/global") {
         let badge = |set: &str, id: &str, title: &str, picture: &str| {
@@ -231,6 +277,25 @@ async fn http(mut stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
             badge("subscriber", "6", "Subscriber", "5d9f2208-5dd8-11e7-8513-2ff4adfae661"),
             badge("broadcaster", "1", "Broadcaster", "5527c58c-fb7d-422d-b71b-f309dcb85cc1"),
         ]);
+    } else if call.contains("/channels?broadcaster_id=me") && call.starts_with("GET") {
+        data = json!([{"title": "Building a chat app, day 3", "game_id": "1469308723",
+                       "game_name": "Software and Game Development"}]);
+    } else if call.contains("/chat/settings") && call.starts_with("GET") {
+        data = json!([{"slow_mode": true, "slow_mode_wait_time": 30, "follower_mode": false}]);
+    } else if call.contains("/streams?user_id=me") {
+        let since = chrono::Utc::now() - chrono::Duration::minutes(83);
+        data = json!([{"viewer_count": 212, "started_at": since.to_rfc3339()}]);
+    } else if call.contains("/streams/markers") {
+        data = json!([{"position_seconds": 4990}]);
+    } else if call.contains("/search/categories") {
+        let query = call.split("query=").nth(1).and_then(|s| s.split([' ', '&']).next());
+        let query = query.unwrap_or_default().to_lowercase();
+        let known =
+            ["Chess", "Factorio", "Just Chatting", "Celeste", "Software and Game Development"];
+        let found = known.iter().enumerate().filter(|(_, n)| n.to_lowercase().contains(&query));
+        data = found.map(|(id, name)| json!({"id": format!("{id}"), "name": name})).collect();
+    } else if call.contains("/users?id=me") {
+        data = json!([{"id": "me", "broadcaster_type": "affiliate"}]);
     } else if call.contains("/streams") {
         let stream = |login: &str, game: &str, title: &str, viewers: u64| {
             // Any real picture will do.

@@ -235,9 +235,9 @@ impl LivePanel {
                     ui::button("live-sign-in", label, Look::Primary, &p).on_click(
                         move |_, _, cx| {
                             hub.update(cx, |hub, cx| {
-                                // Signing in again must not take the mod tools away.
-                                let moderator = hub.account().is_some_and(|a| a.can_moderate());
-                                hub.start_sign_in(moderator, cx);
+                                // Signing in again must not take any tools away.
+                                let tools = hub.account().map(|a| a.tools());
+                                hub.start_sign_in(tools.unwrap_or_default(), cx);
                             });
                         },
                     ),

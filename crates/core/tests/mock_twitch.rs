@@ -2,10 +2,11 @@
 
 use chat_core::{
     Command, Endpoints, Engine, Event, Settings,
-    auth::{InMemory, Session, SignIn, TokenStore, Tokens},
+    activity::What,
+    auth::{InMemory, Session, SignIn, TokenStore, Tokens, Tools},
     badges::Badge,
     eventsub::ModEvent,
-    helix::{ChatMode, Helix, LiveList, ModAction},
+    helix::{Category, ChatMode, Helix, LiveList, ModAction},
     logs,
     settings::Paths,
 };
@@ -92,8 +93,7 @@ fn answer(call: &str, body: &str, authorized: bool) -> (u16, Value) {
         return (401, json!({"message": "invalid access token"}));
     }
     if call.starts_with("GET /oauth2/validate") {
-        let mut scopes = chat_core::auth::CHAT_SCOPES.to_vec();
-        scopes.extend(chat_core::auth::MOD_SCOPES);
+        let scopes = Tools { moderator: true, streamer: true }.scopes();
         return (200, json!({"login": "me", "user_id": "1", "scopes": scopes}));
     }
     if call.contains("/chat/badges") {
@@ -111,6 +111,28 @@ fn answer(call: &str, body: &str, authorized: bool) -> (u16, Value) {
     }
     if call.starts_with("POST /helix/clips") {
         return (200, json!({"data": [{"id": "x", "edit_url": "https://clips.twitch.tv/x/edit"}]}));
+    }
+    if call.starts_with("GET /helix/channels?broadcaster_id=1") {
+        let mine = json!({"title": "Mine", "game_id": "7", "game_name": "Chess"});
+        return (200, json!({"data": [mine]}));
+    }
+    if call.starts_with("GET /helix/chat/settings?broadcaster_id=1") {
+        let rules = json!({"slow_mode": true, "slow_mode_wait_time": 30, "follower_mode": true,
+                           "follower_mode_duration": 0, "emote_mode": false});
+        return (200, json!({"data": [rules]}));
+    }
+    if call.contains("/streams?user_id=1") {
+        let live = json!({"viewer_count": 3, "started_at": "2026-01-02T03:04:05Z"});
+        return (200, json!({"data": [live]}));
+    }
+    if call.contains("/search/categories?query=che+ss") || call.contains("query=che%20ss") {
+        return (200, json!({"data": [{"id": "7", "name": "Chess"}]}));
+    }
+    if call.starts_with("POST /helix/streams/markers") {
+        return (404, json!({"message": "Turn on VODs first"}));
+    }
+    if call.contains("/users?id=1") {
+        return (200, json!({"data": [{"id": "1", "broadcaster_type": "affiliate"}]}));
     }
     if call.contains("/users?login=") {
         let data = if call.ends_with("=eve") {
@@ -233,6 +255,14 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
                            "whisper_id": "w", "whisper": {"text": "psst"}});
         let whisper = json!({"subscription": {"type": "user.whisper.message"}, "event": event});
         ws.send(send("notification", whisper)).await.unwrap();
+        let event = json!({"user_id": "9", "user_login": "eve", "user_name": "Eve"});
+        let mut follow = json!({"subscription": {"type": "channel.follow"}, "event": event});
+        follow = json!({"metadata": {"message_type": "notification", "message_id": "f1"},
+                        "payload": follow});
+        // Twitch may send the same one twice.
+        for _ in 0..2 {
+            ws.send(Ws::text(follow.to_string())).await.unwrap();
+        }
         while ws.next().await.is_some() {}
     }));
 
@@ -275,6 +305,17 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
             assert_eq!((streams[0].game.as_str(), streams[0].viewers), ("Chess", 12));
         }
 
+        engine.send(Command::LoadMyStream);
+        let mine = until(&mut rx, |e| match e {
+            Event::MyStream(stream) => Some(stream.unwrap()),
+            _ => None,
+        })
+        .await;
+        assert_eq!((mine.title.as_str(), mine.category.name.as_str()), ("Mine", "Chess"));
+        assert_eq!(mine.on_air.unwrap().viewers, 3);
+        assert_eq!((mine.modes.slow, mine.modes.followers), (Some(30), Some(0)));
+        assert!(!mine.modes.emotes);
+
         // The mod queue: a request from while we were away, and a live hold.
         let (mut held, mut request) = (None, None);
         while held.is_none() || request.is_none() {
@@ -297,6 +338,33 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
         })
         .await;
         assert_eq!(whisper, ("Eve".into(), "psst".into()));
+        let follow = until(&mut rx, |e| match e {
+            Event::ModQueue(ModEvent::Activity(a)) => Some(a),
+            _ => None,
+        })
+        .await;
+        assert_eq!((follow.user.name.as_str(), &follow.what), ("Eve", &What::Followed));
+
+        engine.send(Command::FindCategories("che ss".into()));
+        let found = until(&mut rx, |e| match e {
+            Event::Categories { found, .. } => Some(found),
+            _ => None,
+        })
+        .await;
+        assert_eq!(found, [Category { id: "7".into(), name: "Chess".into() }]);
+        engine.send(Command::EditStream { title: Some("New".into()), category: None });
+        until(&mut rx, |e| match e {
+            Event::StreamEdited { result, .. } => result.ok(),
+            _ => None,
+        })
+        .await;
+        engine.send(Command::AddMarker);
+        let refused = until(&mut rx, |e| match e {
+            Event::Marked(result) => Some(result.unwrap_err().to_string()),
+            _ => None,
+        })
+        .await;
+        assert_eq!(refused, "Turn on VODs first");
         assert_eq!(held.unwrap().reason, "aggression, level 2");
         assert_eq!(request.unwrap().channel.login, "ann");
 
@@ -438,10 +506,20 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
     assert_eq!(*slow, json!({"slow_mode": true, "slow_mode_wait_time": 30}));
     assert_eq!(body("POST /helix/whispers?from_user_id=1&to_user_id=9")["message"], "hi");
     assert!(!seen.iter().any(|(c, _)| c.contains("/public/")), "signed in, so Twitch is asked");
-    // Four event types for my own channel and for ann, and whispers.
-    assert_eq!(seen.iter().filter(|(c, _)| c.contains("eventsub/subscriptions")).count(), 9);
+    let edit = body("PATCH /helix/channels?broadcaster_id=1");
+    assert_eq!(*edit, json!({"title": "New"}), "the category stays as it is");
+    // Four event types for my own channel and for ann, seven kinds of activity, and whispers.
+    let asked: Vec<_> =
+        seen.iter().filter(|(c, _)| c.contains("eventsub/subscriptions")).map(|(_, b)| b).collect();
+    assert_eq!(asked.len(), 16);
+    let raid = asked.iter().find(|b| b["type"] == "channel.raid").unwrap();
+    assert_eq!(raid["condition"], json!({"to_broadcaster_user_id": "1"}));
 
     engine.flush_logs();
+    let past = logs::activity(&paths.logs, "1").unwrap();
+    assert_eq!(past.len(), 1, "sent twice, kept once");
+    assert_eq!(past[0].what, What::Followed);
+    assert!(logs::activity(&paths.logs, "2").unwrap().is_empty(), "someone else's channel");
     let logged =
         logs::search(&paths.logs, &logs::Query { limit: 10, ..Default::default() }).unwrap();
     assert_eq!(logged.len(), 2);

@@ -1,14 +1,15 @@
 //! Live moderation events (AutoMod holds and unban requests) for every channel
-//! the user moderates, and whispers.
+//! the user moderates, whispers, and what people do for the user's own channel.
 
 use crate::{
+    activity::{self, Activity},
     auth::WHISPERS,
     helix::{Channel, Helix, UnbanRequest, unban_request},
     message::User,
 };
 use anyhow::{Result, bail};
 use futures_util::StreamExt;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{
     sync::mpsc,
@@ -47,6 +48,9 @@ pub enum ModEvent {
         text: String,
     },
     Problem(String),
+    Activity(Activity),
+    /// Whether new activity comes in; if not, why.
+    Feed(std::result::Result<(), String>),
 }
 
 const SUBSCRIPTIONS: [(&str, &str); 4] = [
@@ -55,8 +59,18 @@ const SUBSCRIPTIONS: [(&str, &str); 4] = [
     ("channel.unban_request.create", "1"),
     ("channel.unban_request.resolve", "1"),
 ];
+/// About the user's own channel. The last ones need Affiliate or Partner.
+const FEED: [(&str, &str, bool); 7] = [
+    ("channel.follow", "2", false),
+    ("channel.raid", "1", false),
+    ("channel.subscribe", "1", true),
+    ("channel.subscription.message", "1", true),
+    ("channel.subscription.gift", "1", true),
+    ("channel.cheer", "1", true),
+    ("channel.channel_points_custom_reward_redemption.add", "1", true),
+];
 /// Twitch allows 300 subscriptions per connection. One is for whispers.
-const MAX_CHANNELS: usize = 299 / SUBSCRIPTIONS.len();
+const MAX_CHANNELS: usize = (299 - FEED.len()) / SUBSCRIPTIONS.len();
 
 pub async fn run(url: String, helix: Helix, events: mpsc::UnboundedSender<ModEvent>) {
     let mut backoff = Duration::from_secs(2);
@@ -64,6 +78,10 @@ pub async fn run(url: String, helix: Helix, events: mpsc::UnboundedSender<ModEve
         let started = tokio::time::Instant::now();
         if let Err(error) = session(&url, &helix, &events).await {
             let _ = events.send(ModEvent::Problem(format!("Mod queue disconnected: {error:#}")));
+            if helix.session.account.can_stream() {
+                let text = format!("Disconnected, so activity may be missing: {error:#}");
+                let _ = events.send(ModEvent::Feed(Err(text)));
+            }
         }
         if started.elapsed() > Duration::from_secs(60) {
             backoff = Duration::from_secs(2);
@@ -113,7 +131,7 @@ async fn session(url: &str, helix: &Helix, events: &mpsc::UnboundedSender<ModEve
                 socket = tokio_tungstenite::connect_async(url).await?.0;
             }
             "notification" => {
-                if let Some(event) = parse(payload) {
+                if let Some(event) = parse(&json) {
                     events.send(event)?;
                 }
             }
@@ -129,10 +147,14 @@ async fn subscribe_all(
     events: &mpsc::UnboundedSender<ModEvent>,
 ) -> Result<()> {
     let account = &helix.session.account;
+    let me = json!({"user_id": account.id});
     if account.can(WHISPERS)
-        && let Err(error) = helix.subscribe(session_id, "user.whisper.message", "1", None).await
+        && let Err(error) = helix.subscribe(session_id, "user.whisper.message", "1", me).await
     {
         events.send(ModEvent::Problem(format!("No whispers: {error:#}")))?;
+    }
+    if account.can_stream() {
+        events.send(ModEvent::Feed(follow_own(helix, session_id).await))?;
     }
     if !account.can_moderate() {
         return Ok(());
@@ -148,8 +170,8 @@ async fn subscribe_all(
     let mut failed = Vec::new();
     for channel in &channels {
         for (kind, version) in SUBSCRIPTIONS {
-            if let Err(error) = helix.subscribe(session_id, kind, version, Some(&channel.id)).await
-            {
+            let about = json!({"broadcaster_user_id": channel.id, "moderator_user_id": account.id});
+            if let Err(error) = helix.subscribe(session_id, kind, version, about).await {
                 failed.push(format!("#{} ({error})", channel.login));
                 break;
             }
@@ -165,7 +187,27 @@ async fn subscribe_all(
     Ok(())
 }
 
-fn parse(payload: &Value) -> Option<ModEvent> {
+/// Asks for everything that shows up as activity.
+async fn follow_own(helix: &Helix, session_id: &str) -> std::result::Result<(), String> {
+    let me = &helix.session.account.id;
+    // If Twitch doesn't say, it is better to try than to miss something.
+    let earns = helix.earns().await.unwrap_or(true);
+    let mut failed = Vec::new();
+    for (kind, version, _) in FEED.iter().filter(|(_, _, earned)| earns || !earned) {
+        let about = match *kind {
+            "channel.raid" => json!({"to_broadcaster_user_id": me}),
+            "channel.follow" => json!({"broadcaster_user_id": me, "moderator_user_id": me}),
+            _ => json!({"broadcaster_user_id": me}),
+        };
+        if let Err(error) = helix.subscribe(session_id, kind, version, about).await {
+            failed.push(format!("{kind} ({error:#})"));
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(format!("Not reported: {}", failed.join(", "))) }
+}
+
+fn parse(json: &Value) -> Option<ModEvent> {
+    let payload = &json["payload"];
     let event = &payload["event"];
     let get = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
     let channel = Channel { id: get("broadcaster_user_id"), login: get("broadcaster_user_login") };
@@ -197,6 +239,9 @@ fn parse(payload: &Value) -> Option<ModEvent> {
             text: event["whisper"]["text"].as_str().unwrap_or_default().to_owned(),
         },
         "channel.unban_request.resolve" => ModEvent::UnbanResolved { request_id: get("id") },
-        _ => return None,
+        kind => {
+            let id = json["metadata"]["message_id"].as_str().unwrap_or_default();
+            ModEvent::Activity(activity::parse(kind, id, crate::now_ms(), event)?)
+        }
     })
 }

@@ -2,6 +2,7 @@
 
 use crate::{
     Emote, Message, Token,
+    activity::{self, Activity},
     badges::Badge,
     emotes::Provider,
     irc::default_color,
@@ -84,6 +85,7 @@ enum Write {
     Deleted { message_id: String },
     UserCleared { channel: String, user_id: String, login: String, seconds: Option<u32> },
     ChatCleared { channel: String },
+    Activity { owner: String, activity: Box<Activity> },
     KeepDays(u32),
     Flush(mpsc::Sender<()>),
 }
@@ -118,6 +120,12 @@ impl LogWriter {
             let message = Box::new(message.clone());
             self.0.send(Write::Message { channel: channel.into(), message }).ok();
         }
+    }
+
+    /// `owner` is the ID of the channel it happened in.
+    pub fn activity(&self, owner: &str, activity: &Activity) {
+        let activity = Box::new(activity.clone());
+        self.0.send(Write::Activity { owner: owner.into(), activity }).ok();
     }
 
     pub fn deleted(&self, message_id: &str) {
@@ -180,6 +188,16 @@ fn connect(path: &Path) -> Result<Connection> {
              at_ms INTEGER NOT NULL
          );
          CREATE INDEX IF NOT EXISTS punished ON punishments (channel, login);
+         CREATE TABLE IF NOT EXISTS activity (
+             activity_id TEXT NOT NULL UNIQUE,
+             owner TEXT NOT NULL,
+             user_id TEXT NOT NULL,
+             login TEXT NOT NULL,
+             name TEXT NOT NULL,
+             at_ms INTEGER NOT NULL,
+             what TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS activity_by_time ON activity (owner, at_ms);
          CREATE VIRTUAL TABLE IF NOT EXISTS messages_text
              USING fts5(text, content = 'messages', content_rowid = 'id');
          CREATE TRIGGER IF NOT EXISTS messages_added AFTER INSERT ON messages BEGIN
@@ -206,6 +224,7 @@ fn prune(db: &Connection, keep_days: u32) -> Result<()> {
         let oldest = crate::now_ms() - i64::from(keep_days) * 86_400_000;
         db.execute("DELETE FROM messages WHERE at_ms < ?1", [oldest])?;
         db.execute("DELETE FROM punishments WHERE at_ms < ?1", [oldest])?;
+        db.execute("DELETE FROM activity WHERE at_ms < ?1", [oldest])?;
     }
     Ok(())
 }
@@ -255,6 +274,20 @@ fn write(db: &mut Connection, batch: Vec<Write>) -> Result<()> {
                      WHERE channel = ?1 AND at_ms > ?2 AND deleted = 0",
                 )?
                 .execute(params![channel, since])?;
+            }
+            Write::Activity { owner, activity: a } => {
+                tx.prepare_cached(
+                    "INSERT OR IGNORE INTO activity VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )?
+                .execute(params![
+                    a.id,
+                    owner,
+                    a.user.id,
+                    a.user.login,
+                    a.user.name,
+                    a.at_ms,
+                    serde_json::to_string(&a.what)?
+                ])?;
             }
             Write::KeepDays(days) => prune(&tx, days)?,
             Write::Flush(done) => waiting.push(done),
@@ -355,6 +388,27 @@ pub fn history(
     let mut messages = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     messages.reverse();
     Ok(messages)
+}
+
+/// What happened in the user's own channel, newest first.
+pub fn activity(path: &Path, owner: &str) -> Result<Vec<Activity>> {
+    let db = connect(path)?;
+    let mut statement = db.prepare(
+        "SELECT activity_id, user_id, login, name, at_ms, what
+         FROM activity WHERE owner = ?1 ORDER BY at_ms DESC LIMIT ?2",
+    )?;
+    let rows = statement.query_map(params![owner, activity::KEEP as i64], |row| {
+        let user = User { id: row.get(1)?, login: row.get(2)?, name: row.get(3)? };
+        let what = serde_json::from_str(&row.get::<_, String>(5)?).ok();
+        Ok(what.map(|what| (row.get(0), user, row.get(4), what)))
+    })?;
+    let mut list = Vec::new();
+    // Those a newer version wrote may not be known here.
+    for (id, user, at_ms, what) in rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().flatten()
+    {
+        activity::add(&mut list, Activity { id: id?, user, at_ms: at_ms?, what });
+    }
+    Ok(list)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

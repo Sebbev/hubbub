@@ -8,6 +8,7 @@ use crate::{
 };
 use chat_core::{
     Command, Settings,
+    auth::Tools,
     settings::{Animation, StreamerMode},
 };
 use gpui::{
@@ -223,28 +224,35 @@ impl SettingsView {
     fn account(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = ui::palette(cx);
         let hub = self.hub.read(cx);
-        let sign_in = |id: &'static str, label: &'static str, moderator: bool| {
+        let sign_in = |id: &'static str, label: &'static str, tools: Tools, look: Look| {
             let hub = self.hub.clone();
-            ui::button(id, label, if moderator { Look::Plain } else { Look::Primary }, &p).on_click(
-                move |_, _, cx| {
-                    hub.update(cx, |hub, cx| hub.start_sign_in(moderator, cx));
-                },
-            )
+            ui::button(id, label, look, &p).on_click(move |_, _, cx| {
+                hub.update(cx, |hub, cx| hub.start_sign_in(tools, cx));
+            })
         };
         let state = match &hub.sign_in {
             SignIn::In(account) => {
                 let hub = self.hub.clone();
-                let mods = account.can_moderate();
+                let tools = account.tools();
                 let old = !account.up_to_date();
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(10.))
                     .child(format!("Signed in as {}", account.login))
-                    .child(div().text_size(px(12.5)).text_color(p.dim).child(if mods {
-                        "Mod tools are on."
-                    } else {
-                        "Mod tools need a few more permissions, so they are asked for separately."
+                    .child(div().text_size(px(12.5)).text_color(p.dim).child(match tools {
+                        Tools { moderator: true, streamer: true } => {
+                            "Mod tools and streamer tools are on."
+                        }
+                        Tools { moderator: true, .. } => {
+                            "Mod tools are on. Streamer tools show your stream and what people do for it."
+                        }
+                        Tools { streamer: true, .. } => {
+                            "Streamer tools are on. Mod tools are for the chats you moderate."
+                        }
+                        _ => {
+                            "Mod tools and streamer tools need a few more permissions, so they are asked for separately."
+                        }
                     }))
                     .when(old, |d| {
                         d.child(div().text_size(px(12.5)).text_color(p.warning).child(
@@ -254,9 +262,19 @@ impl SettingsView {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap(px(6.))
-                            .when(old, |d| d.child(sign_in("again", "Sign in again", mods)))
-                            .when(!mods, |d| d.child(sign_in("mods", "Turn on mod tools", true)))
+                            .when(old, |d| {
+                                d.child(sign_in("again", "Sign in again", tools, Look::Primary))
+                            })
+                            .when(!tools.moderator, |d| {
+                                let more = Tools { moderator: true, ..tools };
+                                d.child(sign_in("mods", "Turn on mod tools", more, Look::Plain))
+                            })
+                            .when(!tools.streamer, |d| {
+                                let more = Tools { streamer: true, ..tools };
+                                d.child(sign_in("streamer", "Turn on streamer tools", more, Look::Plain))
+                            })
                             .child(ui::button("out", "Sign out", Look::Plain, &p).on_click(
                                 move |_, _, cx| hub.read(cx).command(Command::SignOut),
                             )),
@@ -295,8 +313,18 @@ impl SettingsView {
                     div()
                         .flex()
                         .gap(px(6.))
-                        .child(sign_in("in", "Sign in with Twitch", false))
-                        .child(sign_in("in-mods", "Sign in with mod tools", true)),
+                        .child(sign_in(
+                            "in",
+                            "Sign in with Twitch",
+                            Tools::default(),
+                            Look::Primary,
+                        ))
+                        .child(sign_in(
+                            "in-mods",
+                            "Sign in with mod tools",
+                            Tools { moderator: true, streamer: false },
+                            Look::Plain,
+                        )),
                 ),
         };
         div().flex().flex_col().gap(px(14.)).child(state).child(self.player(cx)).into_any_element()

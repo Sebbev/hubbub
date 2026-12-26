@@ -35,6 +35,36 @@ pub const MOD_SCOPES: &[&str] = &[
     "moderator:manage:unban_requests",
     CHAT_MODES,
 ];
+/// Only asked for when the user turns on the tools for their own stream.
+pub const STREAM_SCOPES: &[&str] = &[
+    "channel:manage:broadcast",
+    "moderator:read:followers",
+    "channel:read:subscriptions",
+    "channel:read:redemptions",
+    "bits:read",
+    CHAT_MODES,
+];
+
+/// What a sign-in asks for besides reading and writing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tools {
+    pub moderator: bool,
+    pub streamer: bool,
+}
+
+impl Tools {
+    pub fn scopes(self) -> Vec<&'static str> {
+        let mut scopes = CHAT_SCOPES.to_vec();
+        for (on, more) in [(self.moderator, MOD_SCOPES), (self.streamer, STREAM_SCOPES)] {
+            for scope in more.iter().filter(|_| on) {
+                if !scopes.contains(scope) {
+                    scopes.push(scope);
+                }
+            }
+        }
+        scopes
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tokens {
@@ -53,6 +83,15 @@ impl Account {
     pub fn can_moderate(&self) -> bool {
         // Those who turned mod tools on before chat modes came along keep the rest.
         MOD_SCOPES.iter().filter(|s| **s != CHAT_MODES).all(|s| self.can(s))
+    }
+
+    pub fn can_stream(&self) -> bool {
+        STREAM_SCOPES.iter().all(|s| self.can(s))
+    }
+
+    /// What signing in again must not take away.
+    pub fn tools(&self) -> Tools {
+        Tools { moderator: self.can_moderate(), streamer: self.can_stream() }
     }
 
     pub fn can(&self, scope: &str) -> bool {

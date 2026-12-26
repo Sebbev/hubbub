@@ -4,6 +4,7 @@ use crate::{
     hub::{Hub, HubEvent},
     keys::*,
     live::LivePanel,
+    my_stream::StreamPanel,
     pane::{ChatPane, PaneEvent},
     panels::{MentionsPanel, QueuePanel, SearchPanel, ShowUser},
     settings_view::{SettingsEvent, SettingsView},
@@ -12,6 +13,7 @@ use crate::{
     windows,
 };
 use chat_core::{
+    auth::Tools,
     engine::parse_channel,
     settings::{Tab, Workspace as Layout},
 };
@@ -54,6 +56,7 @@ enum Side {
     Mentions(Entity<MentionsPanel>),
     Queue(Entity<QueuePanel>),
     Search(Entity<SearchPanel>),
+    Stream(Entity<StreamPanel>),
 }
 
 struct Join {
@@ -575,15 +578,31 @@ impl Workspace {
             return self.toggle_side(None, window, cx);
         }
         let panel = cx.new(QueuePanel::new);
-        cx.subscribe_in(&panel, window, |this, _, event: &ShowUser, window, cx| {
-            this.show(&event.channel, window, cx);
-            if let Some(pane) = this.focused_pane().cloned() {
-                pane.update(cx, |pane, cx| pane.open_card(event.user.clone(), cx));
-            }
+        cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+            this.show_user(event, window, cx);
         })
         .detach();
         panel.read(cx).focus.clone().focus(window, cx);
         self.toggle_side(Some(Side::Queue(panel)), window, cx);
+    }
+
+    fn show_user(&mut self, event: &ShowUser, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(&event.channel, window, cx);
+        if let Some(pane) = self.focused_pane().cloned() {
+            pane.update(cx, |pane, cx| pane.open_card(event.user.clone(), cx));
+        }
+    }
+
+    pub fn show_stream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.side, Some(Side::Stream(_))) {
+            return self.toggle_side(None, window, cx);
+        }
+        let panel = cx.new(|cx| StreamPanel::new(window, cx));
+        cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+            this.show_user(event, window, cx);
+        })
+        .detach();
+        self.toggle_side(Some(Side::Stream(panel)), window, cx);
     }
 
     pub fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -600,6 +619,7 @@ impl Workspace {
     pub fn demo(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
         match what {
             "queue" => self.show_queue(window, cx),
+            "stream" => self.show_stream(window, cx),
             "live" => self.show_live(window, cx),
             "mentions" => self.show_mentions(window, cx),
             "search" => self.show_search(window, cx),
@@ -611,7 +631,10 @@ impl Workspace {
                 }
             }
             "narrow" => window.resize(size(px(520.), px(800.))),
-            "signin" => self.hub.update(cx, |hub, cx| hub.start_sign_in(true, cx)),
+            "signin" => self.hub.update(cx, |hub, cx| {
+                let tools = Tools { moderator: true, streamer: true };
+                hub.start_sign_in(tools, cx);
+            }),
             "down" => self.open("bob", Place::Down, window, cx),
             "popout" => {
                 let pane = self.focused_pane().map(|p| p.entity_id());
@@ -705,6 +728,7 @@ impl Workspace {
         }
         let (mentions, queued) = (hub.unread_mentions(cx), hub.queue.len());
         let moderates = hub.account().is_some_and(|a| a.can_moderate());
+        let (streams, unseen) = (hub.account().is_some_and(|a| a.can_stream()), hub.own.unseen);
         let keys = |id: &str| {
             let shortcut = SHORTCUTS.iter().find(|s| s.id == id).expect("known shortcut");
             format!("{} ({})", shortcut.label, pretty(current(&hub.settings, shortcut)))
@@ -726,6 +750,19 @@ impl Workspace {
                         .on_click(
                             cx.listener(|this, _, window, cx| this.show_settings(window, cx)),
                         ),
+                )
+            })
+            .when(streams, |d| {
+                d.child(
+                    ui::icon_button("stream", "clapperboard", keys("stream"), &p)
+                        .when(unseen > 0, |d| {
+                            d.w_auto().px(px(5.)).gap(px(4.)).child(ui::count_badge(
+                                unseen,
+                                p.accent,
+                                p.background,
+                            ))
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| this.show_stream(window, cx))),
                 )
             })
             .child(
@@ -936,6 +973,7 @@ impl Workspace {
             Side::Live(panel) => ("Live", panel.clone().into_any_element()),
             Side::Mentions(panel) => ("Mentions", panel.clone().into_any_element()),
             Side::Queue(panel) => ("Mod queue", panel.clone().into_any_element()),
+            Side::Stream(panel) => ("Your stream", panel.clone().into_any_element()),
             Side::Search(panel) => ("Chat logs", panel.clone().into_any_element()),
         };
         Some(
@@ -1134,6 +1172,7 @@ impl Render for Workspace {
                     pane.update(cx, |pane, cx| pane.watch(cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &ShowStream, window, cx| this.show_stream(window, cx)))
             .on_action(cx.listener(|this, _: &ShowLive, window, cx| this.show_live(window, cx)))
             .on_action(cx.listener(|this, _: &ShowSearch, window, cx| this.show_search(window, cx)))
             .on_action(

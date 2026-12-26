@@ -15,6 +15,7 @@ actions!(
         PopOut,
         WatchStream,
         ShowLive,
+        ShowStream,
         ShowSearch,
         ShowMentions,
         ShowQueue,
@@ -58,6 +59,7 @@ pub const SHORTCUTS: &[Shortcut] = shortcuts! {
     "pop_out", "Move chat to its own window", "secondary-shift-o", PopOut;
     "watch", "Watch stream", "secondary-shift-p", WatchStream;
     "live", "Live channels", "secondary-shift-l", ShowLive;
+    "stream", "Your stream", "secondary-shift-s", ShowStream;
     "search", "Search chat logs", "secondary-f", ShowSearch;
     "mentions", "Mentions", "secondary-shift-m", ShowMentions;
     "mod_queue", "Mod queue", "secondary-shift-u", ShowQueue;

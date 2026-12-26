@@ -3,14 +3,14 @@
 
 use crate::{
     Emote, EmoteIndex, Endpoints, Message, Settings,
+    activity::Activity,
     auth::{
-        Account, CHAT_SCOPES, CLIENT_ID, MOD_SCOPES, REDIRECT_PORT, Session, SignIn, TokenStore,
-        Tokens, WHISPERS,
+        Account, CLIENT_ID, REDIRECT_PORT, Session, SignIn, TokenStore, Tokens, Tools, WHISPERS,
     },
     badges::{self, BadgeIndex},
     emotes::{self, Loaded},
     eventsub::{self, ModEvent},
-    helix::{Helix, LiveList, ModAction, Stream},
+    helix::{Category, Helix, LiveList, ModAction, MyStream, Stream},
     images::{self, Decoded},
     irc::{self, IrcEvent, Line},
     logs::{self, LogWriter},
@@ -48,9 +48,7 @@ pub enum Command {
         action: ModAction,
         label: String,
     },
-    SignIn {
-        moderator: bool,
-    },
+    SignIn(Tools),
     CancelSignIn,
     SignOut,
     LoadLive(LiveList),
@@ -65,6 +63,16 @@ pub enum Command {
         to: String,
         text: String,
     },
+    /// Asks about the user's own channel.
+    LoadMyStream,
+    /// Changes what is given, and leaves the rest.
+    EditStream {
+        title: Option<String>,
+        category: Option<Category>,
+    },
+    FindCategories(String),
+    /// Marks this moment in the recording of the user's stream.
+    AddMarker,
     /// `key` comes back with the result.
     LoadImage {
         key: String,
@@ -165,6 +173,21 @@ pub enum Event {
         reason: Option<String>,
     },
     ModQueue(ModEvent),
+    MyStream(Result<MyStream>),
+    /// The answer to [`Command::EditStream`], with what it asked for.
+    StreamEdited {
+        title: Option<String>,
+        category: Option<Category>,
+        result: Result<()>,
+    },
+    Categories {
+        query: String,
+        found: Vec<Category>,
+    },
+    /// How many seconds into the stream the marker is.
+    Marked(Result<u64>),
+    /// What happened in the user's channel before now, newest first.
+    PastActivity(Vec<Activity>),
     Live {
         list: LiveList,
         result: Result<Vec<Stream>>,
@@ -244,6 +267,7 @@ enum Internal {
     /// For one channel, or for all of Twitch.
     Badges(Option<String>, Result<BadgeIndex>),
     Session(Result<Arc<Session>>),
+    Activity(Activity),
 }
 
 struct State {
@@ -372,7 +396,7 @@ impl State {
                     Ok(Some(Event::Done { channel, action, label }))
                 });
             }
-            Command::SignIn { moderator } => self.start_sign_in(moderator),
+            Command::SignIn(tools) => self.start_sign_in(tools),
             Command::CancelSignIn => {
                 self.stop_resuming();
                 self.sign_in.take().inspect(JoinHandle::abort);
@@ -418,6 +442,21 @@ impl State {
                     Ok(Some(Event::Whispered { channel, to, text }))
                 });
             }
+            Command::LoadMyStream => {
+                self.ask(|helix| async move { Event::MyStream(helix.my_stream().await) });
+            }
+            Command::EditStream { title, category } => self.ask(|helix| async move {
+                let result = helix.edit_stream(title.as_deref(), category.as_ref()).await;
+                Event::StreamEdited { title, category, result }
+            }),
+            Command::FindCategories(query) => self.ask(|helix| async move {
+                // Typing on asks again, so a failure doesn't matter.
+                let found = helix.categories(&query).await.unwrap_or_default();
+                Event::Categories { query, found }
+            }),
+            Command::AddMarker => {
+                self.ask(|helix| async move { Event::Marked(helix.marker().await) });
+            }
             Command::LoadImage { key, url, height } => {
                 let (http, dir) = (self.http.clone(), self.paths.images.clone());
                 let (events, slots) = (self.events.clone(), self.image_slots.clone());
@@ -459,6 +498,17 @@ impl State {
                 Ok(messages) => self.emit(Event::History { channel: channel.clone(), messages }),
                 Err(error) => eprintln!("could not read the log of {channel}: {error:#}"),
             }
+        }
+    }
+
+    /// Runs an API call in the background, if anyone is signed in.
+    fn ask<F>(&self, call: impl FnOnce(Helix) -> F)
+    where
+        F: Future<Output = Event> + Send + 'static,
+    {
+        if let Some(helix) = self.helix.clone() {
+            let (events, task) = (self.events.clone(), call(helix));
+            tokio::spawn(async move { events.send(task.await) });
         }
     }
 
@@ -592,6 +642,15 @@ impl State {
                 self.emit(Event::SignedIn(session.account.clone()));
                 self.start_account_tasks(helix);
                 self.load_all_badges();
+            }
+            Internal::Activity(activity) => {
+                if let (Some(logs), Some(helix)) = (&self.logs, &self.helix) {
+                    let me = &helix.session.account;
+                    if self.settings.logs_channel(&me.login) {
+                        logs.activity(&me.id, &activity);
+                    }
+                }
+                self.emit(Event::ModQueue(ModEvent::Activity(activity)));
             }
             Internal::Session(Err(error)) => {
                 self.sign_in = None;
@@ -737,11 +796,10 @@ impl State {
         }
     }
 
-    fn start_sign_in(&mut self, moderator: bool) {
+    fn start_sign_in(&mut self, tools: Tools) {
         self.stop_resuming();
         self.sign_in.take().inspect(JoinHandle::abort);
-        let scopes: Vec<_> =
-            CHAT_SCOPES.iter().chain(MOD_SCOPES.iter().filter(|_| moderator)).copied().collect();
+        let scopes = tools.scopes();
         let (http, ends) = (self.http.clone(), self.ends.clone());
         let (events, tx, open) = (self.events.clone(), self.internal.clone(), self.open_session());
         self.sign_in = Some(tokio::spawn(async move {
@@ -788,7 +846,17 @@ impl State {
             }
         }));
         let account = &helix.session.account;
-        if account.can_moderate() || account.can(WHISPERS) {
+        if account.can_stream()
+            && let Some(logs) = &self.logs
+        {
+            logs.flush();
+            match tokio::task::block_in_place(|| logs::activity(&self.paths.logs, &account.id)) {
+                Ok(past) => self.emit(Event::PastActivity(past)),
+                Err(error) => eprintln!("could not read earlier activity: {error:#}"),
+            }
+        }
+        if account.can_moderate() || account.can_stream() || account.can(WHISPERS) {
+            let internal = self.internal.clone();
             let (tx, mut rx) = mpsc::unbounded_channel();
             self.account_tasks.push(tokio::spawn(eventsub::run(
                 self.ends.eventsub.clone(),
@@ -800,6 +868,11 @@ impl State {
                 while let Some(event) = rx.recv().await {
                     let event = match event {
                         ModEvent::Whisper { from, text } => Event::Whisper { from, text },
+                        // By way of the engine, which knows whether to log it.
+                        ModEvent::Activity(activity) => {
+                            internal.send(Internal::Activity(activity)).ok();
+                            continue;
+                        }
                         other => Event::ModQueue(other),
                     };
                     events.send(event).ok();

@@ -41,6 +41,65 @@ impl ChatMode {
     }
 }
 
+/// The rules in a chat right now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modes {
+    pub slow: Option<u32>,
+    pub followers: Option<u32>,
+    pub subscribers: bool,
+    pub emotes: bool,
+    pub unique: bool,
+}
+
+impl Modes {
+    pub fn set(&mut self, mode: ChatMode) {
+        match mode {
+            ChatMode::Slow(wait) => self.slow = wait,
+            ChatMode::Followers(minutes) => self.followers = minutes,
+            ChatMode::Subscribers(on) => self.subscribers = on,
+            ChatMode::Emotes(on) => self.emotes = on,
+            ChatMode::Unique(on) => self.unique = on,
+        }
+    }
+
+    fn parse(value: &Value) -> Self {
+        let on = |key: &str| value[key] == true;
+        let number = |key: &str, value: &Value| {
+            on(key).then(|| value.as_u64().and_then(|n| n.try_into().ok()).unwrap_or(0))
+        };
+        Self {
+            slow: number("slow_mode", &value["slow_mode_wait_time"]),
+            followers: number("follower_mode", &value["follower_mode_duration"]),
+            subscribers: on("subscriber_mode"),
+            emotes: on("emote_mode"),
+            unique: on("unique_chat_mode"),
+        }
+    }
+}
+
+/// A game, or something like "Just Chatting". Both are empty for none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Category {
+    pub id: String,
+    pub name: String,
+}
+
+/// The user's own channel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MyStream {
+    pub title: String,
+    pub category: Category,
+    pub on_air: Option<OnAir>,
+    pub modes: Modes,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnAir {
+    /// As Twitch writes it.
+    pub since: String,
+    pub viewers: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModAction {
     Mode(ChatMode),
@@ -307,6 +366,65 @@ impl Helix {
         Ok(page["data"][0]["started_at"].as_str().map(Into::into))
     }
 
+    pub async fn my_stream(&self) -> Result<MyStream> {
+        let me = self.session.account.id.as_str();
+        let (channel, user) = ([("broadcaster_id", me)], [("user_id", me)]);
+        let (info, live, rules) = tokio::try_join!(
+            self.call(Method::GET, "channels", &channel, None),
+            self.call(Method::GET, "streams", &user, None),
+            self.call(Method::GET, "chat/settings", &channel, None),
+        )?;
+        let (info, live) = (&info["data"][0], &live["data"][0]);
+        Ok(MyStream {
+            title: string(info, "title"),
+            category: Category { id: string(info, "game_id"), name: string(info, "game_name") },
+            on_air: live["started_at"].as_str().map(|since| OnAir {
+                since: since.into(),
+                viewers: live["viewer_count"].as_u64().unwrap_or_default(),
+            }),
+            modes: Modes::parse(&rules["data"][0]),
+        })
+    }
+
+    /// Changes what is given, and leaves the rest.
+    pub async fn edit_stream(
+        &self,
+        title: Option<&str>,
+        category: Option<&Category>,
+    ) -> Result<()> {
+        let mut body = json!({});
+        if let Some(title) = title {
+            body["title"] = title.into();
+        }
+        if let Some(category) = category {
+            body["game_id"] = category.id.as_str().into();
+        }
+        let query = [("broadcaster_id", self.session.account.id.as_str())];
+        self.call(Method::PATCH, "channels", &query, Some(body)).await?;
+        Ok(())
+    }
+
+    pub async fn categories(&self, query: &str) -> Result<Vec<Category>> {
+        let query = [("query", query), ("first", "20")];
+        let page = self.call(Method::GET, "search/categories", &query, None).await?;
+        let found = page["data"].as_array().into_iter().flatten();
+        Ok(found.map(|c| Category { id: string(c, "id"), name: string(c, "name") }).collect())
+    }
+
+    /// Marks this moment in the recording, and returns how many seconds in it is.
+    pub async fn marker(&self) -> Result<u64> {
+        let body = json!({"user_id": self.session.account.id});
+        let answer = self.call(Method::POST, "streams/markers", &[], Some(body)).await?;
+        Ok(answer["data"][0]["position_seconds"].as_u64().unwrap_or_default())
+    }
+
+    /// Whether the channel can have subscribers, bits and channel points.
+    pub async fn earns(&self) -> Result<bool> {
+        let me = [("id", self.session.account.id.as_str())];
+        let answer = self.call(Method::GET, "users", &me, None).await?;
+        Ok(answer["data"][0]["broadcaster_type"].as_str().is_some_and(|t| !t.is_empty()))
+    }
+
     /// Clips the last half minute, and returns the page to trim it on.
     pub async fn clip(&self, channel_id: &str) -> Result<String> {
         let query = [("broadcaster_id", channel_id)];
@@ -348,19 +466,13 @@ impl Helix {
             .collect())
     }
 
-    /// Without a channel, it is about the user.
     pub async fn subscribe(
         &self,
         session_id: &str,
         kind: &str,
         version: &str,
-        channel_id: Option<&str>,
+        condition: Value,
     ) -> Result<()> {
-        let me = &self.session.account.id;
-        let condition = match channel_id {
-            Some(id) => json!({"broadcaster_user_id": id, "moderator_user_id": me}),
-            None => json!({"user_id": me}),
-        };
         let body = json!({
             "type": kind,
             "version": version,

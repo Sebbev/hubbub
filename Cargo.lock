@@ -1010,6 +1010,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "base64",
+ "chrono",
  "dirs 7.0.0",
  "futures-util",
  "image",
@@ -1033,7 +1034,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
+ "js-sys",
  "num-traits",
+ "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 

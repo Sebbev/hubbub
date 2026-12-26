@@ -1,6 +1,7 @@
 //! UI-free chat core. Nothing in this crate may depend on a UI framework, so
 //! that desktop and (later) mobile front ends can share it.
 
+pub mod activity;
 pub mod auth;
 pub mod badges;
 pub mod cache;
