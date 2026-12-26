@@ -10,5 +10,5 @@ A few prerendered pages, made with SvelteKit.
 The download buttons appear once `src/lib/site.ts` has the installers' addresses. The
 pictures in `src/lib/assets` were taken with the stand-in for Twitch (see the main README).
 
-Set `origin` in the same file once the site has an address. Until then every page asks
-search engines to stay away, and the sitemap is empty.
+The site's address is `origin` in the same file. Set to `null`, every page asks search
+engines to stay away, and the sitemap is empty.

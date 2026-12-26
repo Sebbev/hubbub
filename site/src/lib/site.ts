@@ -1,9 +1,8 @@
 /**
- * The site's address without a slash at the end, such as `https://example.com`.
- * Until it is set, search engines are asked to stay away, so that a test
- * address never ends up in their results.
+ * The site's address without a slash at the end, used for the sitemap and links
+ * from search engines. Set it to null to ask search engines to stay away.
  */
-export const origin: string | null = null;
+export const origin: string | null = 'https://hubbub.chat';
 
 /** Put the address of each installer here once it is published. */
 export const downloads: {
