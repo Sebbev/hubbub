@@ -1,6 +1,7 @@
 <script lang="ts">
 	import logo from '#lib/assets/favicon.svg';
 	import { downloads, pages } from '#lib/site.js';
+	import { track } from '#lib/track.js';
 
 	const out = downloads.windows || downloads.mac || downloads.linux;
 </script>
@@ -12,9 +13,24 @@
 			{#if out}
 				<h2>Get Hubbub</h2>
 				<div class="buttons">
-					{#if downloads.windows}<a href={downloads.windows}>Download for Windows</a>{/if}
-					{#if downloads.mac}<a href={downloads.mac}>Download for Mac</a>{/if}
-					{#if downloads.linux}<a href={downloads.linux}>Download for Linux</a>{/if}
+					{#if downloads.windows}<a
+							href={downloads.windows}
+							onclick={() => track('download', { system: 'windows' })}
+						>
+							Download for Windows
+						</a>{/if}
+					{#if downloads.mac}<a
+							href={downloads.mac}
+							onclick={() => track('download', { system: 'mac' })}
+						>
+							Download for Mac
+						</a>{/if}
+					{#if downloads.linux}<a
+							href={downloads.linux}
+							onclick={() => track('download', { system: 'linux' })}
+						>
+							Download for Linux
+						</a>{/if}
 				</div>
 				{#if downloads.windows}
 					<p>

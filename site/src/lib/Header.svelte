@@ -1,5 +1,6 @@
 <script lang="ts">
 	import logo from '#lib/assets/favicon.svg';
+	import { track } from '#lib/track.js';
 </script>
 
 <header>
@@ -7,7 +8,7 @@
 	<nav aria-label="Main">
 		<a href="/#moderating">Moderating</a>
 		<a href="/#questions">Questions</a>
-		<a href="#get">Get it</a>
+		<a href="#get" onclick={() => track('get-it')}>Get it</a>
 	</nav>
 </header>
 

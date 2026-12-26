@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { track } from '#lib/track.js';
 
 	type Line = { id: number; name: string; color: string; text: string; mention?: boolean };
 
@@ -120,6 +121,7 @@
 		const text = draft.trim();
 		if (!text) return;
 		draft = '';
+		track('demo-message');
 		add(0, { id: next++, name: 'you', color: 'var(--accent)', text });
 		setTimeout(() => add(0, { ...line(), text: '@you haha, true', mention: true }), 900);
 	}
@@ -165,12 +167,26 @@
 		</button>
 		<label class="rate">
 			<span><output>{rate}</output> {rate === 1 ? 'message' : 'messages'} a second</span>
-			<input type="range" min="1" max="200" bind:value={rate} />
+			<input
+				type="range"
+				min="1"
+				max="200"
+				bind:value={rate}
+				onchange={() => track('demo-speed', { rate })}
+			/>
 		</label>
 		<fieldset>
 			<legend>Theme</legend>
 			{#each Object.keys(themes) as name (name)}
-				<label><input type="radio" name="theme" value={name} bind:group={theme} />{name}</label>
+				<label>
+					<input
+						type="radio"
+						name="theme"
+						value={name}
+						bind:group={theme}
+						onchange={() => track('demo-theme', { theme: name })}
+					/>{name}
+				</label>
 			{/each}
 		</fieldset>
 	</div>

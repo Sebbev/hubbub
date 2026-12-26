@@ -40,7 +40,14 @@
 
 	<h2>This website</h2>
 	<p>
-		It sets no cookies and has no tracking. What you write in the example chat never leaves the
-		page.
+		We count visits with Umami, which runs on our own server. It sets no cookies and doesn't follow
+		you to other websites. It saves which pages are opened, which site you came from, roughly where
+		you are, your language, and your type of browser, system and screen. Your IP address is used to
+		work out the place and to tell visitors apart, but isn't saved with the visit.
+	</p>
+	<p>If your browser sends "Do Not Track", your visit isn't counted.</p>
+	<p>
+		We also count when someone presses "Get it" or a download, and when they try the example chat:
+		its speed, its theme and that a message was sent. What you write there never leaves the page.
 	</p>
 </Article>
