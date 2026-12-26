@@ -1,0 +1,292 @@
+<script lang="ts">
+	import ChatDemo from '#lib/ChatDemo.svelte';
+	import Seo from '#lib/Seo.svelte';
+
+	const asked = [
+		[
+			'pixel_pia',
+			'#c3a6ff',
+			'do I need an account?',
+			'Not to read. Sign in with Twitch to write, moderate or see who you follow.'
+		],
+		[
+			'MrBiscuit',
+			'#e8b24c',
+			'can I watch the stream in it too',
+			'Yes. Beside the chats on a Mac, in a window of its own on Windows. Sign in to the player and your Turbo and subs count.'
+		],
+		[
+			'sannaplays',
+			'#e070d8',
+			'does it have 7TV',
+			"7TV, BetterTTV, FrankerFaceZ and Twitch's own. Type : and two letters and it suggests some."
+		],
+		[
+			'quietfox',
+			'#ff7a7a',
+			"how do I know who's live?",
+			'There is a list of everyone you follow who is live, with a picture of each stream.'
+		],
+		[
+			'Lagspike',
+			'#7c9cff',
+			"someone said something yesterday and I can't find it",
+			'Search your logs. Chats are saved on your own computer for as long as you choose, or not at all.'
+		],
+		[
+			'ZeroPing',
+			'#e8b24c',
+			"it's very dark in here",
+			'There is a light theme. There are also three dark ones, and you can make your own.'
+		],
+		[
+			'TurboToast',
+			'#7fb4bd',
+			'wait, are you Twitch?',
+			"No, and not connected to Twitch either. You sign in on Twitch's own page."
+		]
+	];
+</script>
+
+<Seo
+	title="Hubbub: a Twitch chat app for Windows and Mac"
+	description="Keep many Twitch chats open side by side, catch every mention and moderate from the keyboard. Hubbub is a fast desktop chat app for Windows and Mac, with 7TV, BTTV and FFZ emotes."
+	app
+/>
+
+<main id="top">
+	<section class="hero">
+		<div class="intro">
+			<h1>All your Twitch chats, side by side</h1>
+			<p>
+				Hubbub is a chat app for Windows and Mac. Open as many channels as you like and it keeps up,
+				even when everyone talks at once. Turn chat up and see.
+			</p>
+		</div>
+		<ChatDemo />
+		<p class="measured">
+			This is a small imitation of the app, with made-up people. The real one used about 2% of one
+			processor core and 92 MB of memory at 200 messages a second on the Windows PC we tested.
+		</p>
+	</section>
+
+	<section class="mentions">
+		<div>
+			<h2>Someone said your name</h2>
+			<p>
+				Messages that mention you are marked in the chat and gathered in one list, whichever channel
+				they came from. Click one to go to that chat.
+			</p>
+			<p>
+				Add words of your own to watch for, get a notification when you're in another window, and
+				set hours when you'd rather not.
+			</p>
+		</div>
+		<enhanced:img
+			src="../lib/assets/mentions.png"
+			sizes="(max-width: 36rem) 46rem, (max-width: 60rem) 92vw, (max-width: 108rem) 61vw, 66rem"
+			alt="Hubbub with a chat on the left and a list of mentions from two channels on the right"
+			loading="lazy"
+		/>
+	</section>
+
+	<svg class="joint" viewBox="0 0 8000 200" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+		<path d="M0 0H4100A100 100 0 0 0 4000 100A100 100 0 0 1 3900 200H0Z" />
+	</svg>
+
+	<div class="coral">
+		<section id="moderating">
+			<h2>Moderate without reaching for the mouse</h2>
+			<p class="keys">
+				Press <kbd>Ctrl</kbd> <kbd>J</kbd> (or <kbd>⌘</kbd> <kbd>J</kbd>) and the newest message is
+				picked. <kbd>↑</kbd> and <kbd>↓</kbd> move to another. <kbd>1</kbd> to <kbd>5</kbd> time
+				people out, for lengths you set. <kbd>B</kbd> bans, <kbd>D</kbd> removes the message,
+				<kbd>U</kbd> shows what they wrote before, and <kbd>Z</kbd> takes back the ban you didn't
+				mean.
+				<a href="/twitch-moderation-shortcuts/">All the shortcuts</a>.
+			</p>
+			<enhanced:img
+				src="../lib/assets/target.png"
+				sizes="(max-width: 36rem) 40rem, (max-width: 94rem) 92vw, (max-width: 130rem) 87rem, 114rem"
+				alt="Two chats side by side. A message is picked in the left one, with the moderating keys listed below it"
+				loading="lazy"
+			/>
+		</section>
+
+		<section class="queue">
+			<enhanced:img
+				src="../lib/assets/queue.png"
+				sizes="(max-width: 36rem) 46rem, (max-width: 60rem) 92vw, (max-width: 108rem) 61vw, 66rem"
+				alt="The mod queue, with an unban request and messages held by AutoMod from two channels"
+				loading="lazy"
+			/>
+			<div>
+				<h2>One queue for every channel</h2>
+				<p>
+					Messages held by AutoMod and requests to be unbanned arrive in one list, from all the
+					channels you moderate. Allow or deny them there, without opening each chat.
+				</p>
+			</div>
+		</section>
+	</div>
+
+	<section id="questions" class="ask">
+		<h2>Ask chat</h2>
+		<dl>
+			{#each asked as [name, color, question, answer] (name)}
+				<div>
+					<dt><b style:color>{name}:</b> {question}</dt>
+					<dd><b>hubbub:</b> {answer}</dd>
+				</div>
+			{/each}
+		</dl>
+	</section>
+</main>
+
+<style>
+	main section {
+		width: 100%;
+		max-width: calc(var(--wide) + 2 * var(--edge));
+		margin-inline: auto;
+		padding-inline: var(--edge);
+	}
+	.hero {
+		padding-block: clamp(1.5rem, 4vw, 3.5rem) clamp(4rem, 9vw, 8rem);
+	}
+	.intro {
+		display: grid;
+		grid-template-columns: 1.9fr 1fr;
+		align-items: end;
+		gap: 1.5rem 3rem;
+		margin-bottom: clamp(2rem, 4vw, 3.25rem);
+	}
+	.intro p {
+		font-size: 1.12rem;
+	}
+	.measured {
+		max-width: 44rem;
+		margin-top: 1.4rem;
+		font-size: 0.92rem;
+	}
+
+	main :global(picture) {
+		display: block;
+		min-width: 0;
+	}
+	main :global(picture img) {
+		display: block;
+		width: 100%;
+		height: auto;
+		border-radius: 0.7rem;
+	}
+	section p + p {
+		margin-top: 1rem;
+	}
+
+	.mentions,
+	.queue {
+		display: grid;
+		align-items: center;
+		gap: 2.5rem clamp(2rem, 5vw, 5rem);
+	}
+	.mentions {
+		grid-template-columns: 1fr 1.6fr;
+		padding-bottom: clamp(3rem, 7vw, 6rem);
+	}
+	.queue {
+		grid-template-columns: 1.6fr 1fr;
+		padding-block: clamp(4rem, 9vw, 8rem);
+	}
+	.mentions h2,
+	.queue h2 {
+		margin-bottom: 1.4rem;
+	}
+
+	/* Let these run off the page, unless the edge is too far away. */
+	@media (min-width: 60.01rem) and (max-width: 112rem) {
+		.mentions :global(picture) {
+			margin-right: calc(-1 * max(var(--edge), (100vw - var(--wide)) / 2) - 3rem);
+		}
+		.queue :global(picture) {
+			margin-left: calc(-1 * max(var(--edge), (100vw - var(--wide)) / 2) - 3rem);
+		}
+	}
+
+	/* The two halves of the logo, locking into each other. */
+	.joint {
+		display: block;
+		width: 100%;
+		height: clamp(5rem, 16vw, 14rem);
+		margin-block: -1px;
+		/* Mint at the very top, or the edge shows as a thin line. */
+		background: linear-gradient(var(--mint) 2px, var(--coral) 2px);
+		fill: var(--mint);
+	}
+
+	.coral {
+		background: var(--coral);
+	}
+	#moderating {
+		padding-top: clamp(1.5rem, 4vw, 3rem);
+	}
+	#moderating h2 {
+		max-width: 17ch;
+	}
+	#moderating .keys {
+		max-width: 46rem;
+		margin-block: 2rem 3rem;
+		font-size: clamp(1.15rem, 1.8vw, 1.4rem);
+		line-height: 1.75;
+	}
+
+	main {
+		overflow-x: clip;
+	}
+	main .ask {
+		max-width: none;
+		padding-block: clamp(4rem, 9vw, 8rem);
+		padding-inline: max(var(--edge), (100% - var(--wide)) / 2);
+		background: var(--ink);
+		color: var(--cream);
+	}
+	.ask dl {
+		display: grid;
+		gap: 1.5rem;
+		margin-top: 2.5rem;
+		font-size: clamp(1.15rem, 1.9vw, 1.5rem);
+		line-height: 1.4;
+	}
+	.ask dt,
+	.ask dd {
+		max-width: 52rem;
+	}
+	.ask dd {
+		margin-top: 0.15rem;
+	}
+	.ask dd b {
+		color: var(--mint);
+	}
+
+	@media (max-width: 60rem) {
+		.intro,
+		.mentions,
+		.queue {
+			grid-template-columns: 1fr;
+		}
+		.queue > div {
+			order: -1;
+		}
+	}
+	@media (max-width: 36rem) {
+		/* Show the part that matters at a size one can read. */
+		main :global(picture img) {
+			height: 21rem;
+			object-fit: cover;
+			object-position: left bottom;
+		}
+		.mentions :global(picture img),
+		.queue :global(picture img) {
+			object-position: right top;
+		}
+	}
+</style>

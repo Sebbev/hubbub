@@ -1,0 +1,82 @@
+:root {
+	--mint: #6fdcbd;
+	--coral: #ff7a68;
+	--cream: #fff6e6;
+	--ink: #1b1d25;
+	--slate: #2c2f3a;
+	--edge: clamp(1.25rem, 5vw, 5rem);
+	--wide: 76rem;
+	font-family: 'Familjen Grotesk Variable', 'Segoe UI', system-ui, sans-serif;
+	/* 18px up to a full HD screen, then slowly up to 24px on the widest. */
+	font-size: clamp(1.125rem, 0.65rem + 0.395vw, 1.5rem);
+	line-height: 1.5;
+	color: var(--ink);
+	background: var(--mint);
+	scroll-behavior: smooth;
+}
+
+*,
+::before,
+::after {
+	box-sizing: border-box;
+}
+
+body,
+h1,
+h2,
+h3,
+p,
+dl,
+dd {
+	margin: 0;
+}
+
+h1,
+h2 {
+	font-weight: 700;
+	line-height: 0.98;
+	letter-spacing: -0.035em;
+	text-wrap: balance;
+}
+
+h1 {
+	font-size: clamp(2.9rem, 8.4vw, 7rem);
+}
+
+h2 {
+	font-size: clamp(2.2rem, 5vw, 4rem);
+}
+
+p {
+	max-width: 34rem;
+	text-wrap: pretty;
+}
+
+a {
+	color: inherit;
+	text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+	outline: 3px solid currentColor;
+	outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:root {
+		scroll-behavior: auto;
+	}
+}
+
+kbd {
+	display: inline-block;
+	min-width: 1.7em;
+	padding: 0 0.4em;
+	border-radius: 0.3rem;
+	background: var(--ink);
+	color: var(--cream);
+	font:
+		600 0.85em/1.6 'Familjen Grotesk Variable',
+		sans-serif;
+	text-align: center;
+}
