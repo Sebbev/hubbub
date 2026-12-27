@@ -81,8 +81,9 @@
 		<ChatDemo />
 		<p class="measured">
 			This is a small imitation of the app, with made-up people. The real one used about 2% of one
-			processor core and 92 MB of memory at 200 messages a second on the Windows PC we tested.
-			Hubbub is written in Rust and draws its window with GPUI, the same toolkit as the Zed editor.
+			processor core and 92 MB of memory at 200 messages a second on the Windows PC we tested. It
+			stays light because it's a program of its own, written in Rust with GPUI, and not a web page
+			in a window.
 		</p>
 	</section>
 
