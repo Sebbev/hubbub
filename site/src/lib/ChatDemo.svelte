@@ -159,7 +159,8 @@
 	}
 </script>
 
-<div class="demo" bind:this={box}>
+<!-- Keeps the made-up chat out of the text search engines show for the page. -->
+<div class="demo" data-nosnippet bind:this={box}>
 	<div class="window" style={look}>
 		<div class="chats">
 			{#each channels as channel, i (channel)}
