@@ -32,8 +32,8 @@
 		[
 			'GrumpyCat99',
 			'#ff8a5c',
-			'who was that again?',
-			"Click a name to see when they joined Twitch and what they've written, and to mention, whisper, time out or ban them. Mods and streamers also see how long they've followed. You can leave a note there that only you see."
+			'can I copy what someone said?',
+			'Yes. Drag over one message or several and press Ctrl+C, or ⌘C on a Mac. Emotes are copied as their names.'
 		],
 		[
 			'Lagspike',
@@ -103,6 +103,27 @@
 			alt="Hubbub with a chat on the left and a list of mentions from two channels on the right"
 			loading="lazy"
 		/>
+	</section>
+
+	<section class="people">
+		<enhanced:img
+			src="../lib/assets/notes.png"
+			sizes="(max-width: 36rem) 40rem, (max-width: 60rem) 92vw, (max-width: 108rem) 61vw, 66rem"
+			alt="A popup about someone in the chat, with when they joined, a note about them and what they wrote. Beside it is a list of notes about five people"
+			loading="lazy"
+		/>
+		<div>
+			<h2>Who was that again?</h2>
+			<p>
+				Click a name to see when they joined Twitch and what they've written. You can mention,
+				whisper, time out or ban them from there. Mods and streamers also see how long they've
+				followed.
+			</p>
+			<p>
+				Write a note about someone and a small icon marks them in the chat from then on. All your
+				notes are in one list that you can search. Only you see them, and streamer mode hides them.
+			</p>
+		</div>
 	</section>
 
 	<svg class="joint" viewBox="0 0 8000 200" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
@@ -202,6 +223,7 @@
 	}
 
 	.mentions,
+	.people,
 	.queue {
 		display: grid;
 		align-items: center;
@@ -211,11 +233,18 @@
 		grid-template-columns: 1fr 1.6fr;
 		padding-bottom: clamp(3rem, 7vw, 6rem);
 	}
+	.people,
 	.queue {
 		grid-template-columns: 1.6fr 1fr;
+	}
+	.people {
+		padding-block: clamp(1rem, 3vw, 3rem) clamp(3rem, 7vw, 6rem);
+	}
+	.queue {
 		padding-block: clamp(4rem, 9vw, 8rem);
 	}
 	.mentions h2,
+	.people h2,
 	.queue h2 {
 		margin-bottom: 1.4rem;
 	}
@@ -225,6 +254,7 @@
 		.mentions :global(picture) {
 			margin-right: calc(-1 * max(var(--edge), (100vw - var(--wide)) / 2) - 3rem);
 		}
+		.people :global(picture),
 		.queue :global(picture) {
 			margin-left: calc(-1 * max(var(--edge), (100vw - var(--wide)) / 2) - 3rem);
 		}
@@ -288,9 +318,11 @@
 	@media (max-width: 60rem) {
 		.intro,
 		.mentions,
+		.people,
 		.queue {
 			grid-template-columns: 1fr;
 		}
+		.people > div,
 		.queue > div {
 			order: -1;
 		}
@@ -305,6 +337,10 @@
 		.mentions :global(picture img),
 		.queue :global(picture img) {
 			object-position: right top;
+		}
+		/* The popup. */
+		.people :global(picture img) {
+			object-position: 48% top;
 		}
 	}
 </style>

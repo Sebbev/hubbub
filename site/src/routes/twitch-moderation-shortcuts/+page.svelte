@@ -24,6 +24,7 @@
 		['Open the mod queue', 'Ctrl Shift U', '⌘ Shift U'],
 		['Undo the last timeout or ban', 'Ctrl Alt Z', '⌘ Option Z'],
 		['Open mentions', 'Ctrl Shift M', '⌘ Shift M'],
+		['Open your notes about people', 'Ctrl Shift N', '⌘ Shift N'],
 		['Search the chat logs', 'Ctrl F', '⌘ F'],
 		['Next tab', 'Ctrl Tab', 'Ctrl Tab']
 	];
