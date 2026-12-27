@@ -749,6 +749,81 @@ fn dragging_a_tab_moves_the_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn dragged_chats_split_the_one_they_land_on(cx: &mut TestAppContext) {
+    let mut app = start("drag-split", &[&["ann"], &["bob", "cid"], &["dee"], &["eve"]], cx);
+    app.resize(1200., 800.);
+    let joined = set(&["ann", "bob", "cid", "dee", "eve"]);
+    let side = |b: Bounds<Pixels>, x: f32, y: f32| {
+        point(b.left() + b.size.width * x, b.top() + b.size.height * y)
+    };
+    let area = |app: &mut App| {
+        let bar = app.at("bar").unwrap();
+        Bounds::from_corners(point(px(0.), bar.bottom()), point(px(1200.), px(800.)))
+    };
+
+    // A tab next to the chat that is open, which itself has nowhere to go.
+    let chats = area(&mut app);
+    let own = app.at("tab-0").unwrap().center();
+    app.drag(own, side(chats, 0.9, 0.5));
+    assert_eq!(app.tabs().len(), 4, "not beside itself");
+    let tab = app.at("tab-2").unwrap().center();
+    app.drag(tab, side(chats, 0.1, 0.5));
+    assert_eq!(
+        app.tabs(),
+        [vec![vec!["dee"], vec!["ann"]], vec![vec!["bob"], vec!["cid"]], vec![vec!["eve"]]]
+    );
+    assert_eq!(app.pane().read_with(app.cx, |p, _| p.login.clone()), "dee");
+
+    // Below the one on the right. Only the half it will take lights up.
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+    let tab = app.at("tab-2").unwrap().center();
+    app.cx.simulate_mouse_down(tab, left, none);
+    for at in [side(chats, 0.4, 0.5), side(chats, 0.75, 0.9)] {
+        app.cx.simulate_mouse_move(at, left, none);
+        app.draw();
+    }
+    let half = app.at("landing").expect("it shows where");
+    assert!(
+        half.left() > px(590.) && half.top() > px(400.) && half.right() > px(1190.),
+        "{half:?}"
+    );
+    // Back out of the chats, nothing is shown and nothing happens.
+    app.cx.simulate_mouse_move(point(px(600.), px(5.)), left, none);
+    assert_eq!(app.at("landing"), None);
+    app.cx.simulate_mouse_move(side(chats, 0.75, 0.9), left, none);
+    app.draw();
+    app.cx.simulate_mouse_up(side(chats, 0.75, 0.9), left, none);
+    app.cx.run_until_parked();
+    assert_eq!(app.at("landing"), None);
+    assert_eq!(app.tabs(), [vec![vec!["dee"], vec!["ann", "eve"]], vec![vec!["bob"], vec!["cid"]]]);
+
+    // A tab with several chats brings them all, stacked when it lands on top.
+    let tab = app.at("tab-1").unwrap().center();
+    app.drag(tab, side(chats, 0.25, 0.1));
+    assert_eq!(app.tabs(), [[vec!["bob", "cid", "dee"], vec!["ann", "eve"]]]);
+
+    // One chat moves by its name, within the tab and out of it.
+    let name = app.at("grab-cid").unwrap().center();
+    app.drag(name, side(chats, 0.98, 0.25));
+    assert_eq!(app.tabs(), [[vec!["bob", "dee"], vec!["ann", "eve"], vec!["cid"]]]);
+    let (name, bar) = (app.at("grab-ann").unwrap().center(), app.at("bar").unwrap().center());
+    app.drag(name, bar);
+    let name = app.at("grab-ann").unwrap().center();
+    app.drag(name, bar);
+    assert_eq!(app.tabs(), [vec![vec!["bob", "dee"], vec!["eve"], vec!["cid"]], vec![vec!["ann"]]]);
+    assert_eq!(app.pane().read_with(app.cx, |p, _| p.login.clone()), "ann");
+    app.keys("main-1");
+    let (name, tab) = (app.at("grab-dee").unwrap().center(), app.at("tab-0").unwrap().center());
+    app.drag(name, tab);
+    assert_eq!(app.tabs()[0], [["dee"]], "a tab of its own, in that place");
+
+    // Moved chats still work, and none of them ever left.
+    assert!(app.joined().iter().all(|j| *j == joined), "never disconnects");
+    app.keys("main-w");
+    assert_eq!(app.joined().last(), Some(&set(&["ann", "bob", "cid", "eve"])));
+}
+
+#[gpui::test]
 fn many_tabs_leave_room_to_move_the_window(cx: &mut TestAppContext) {
     let names: Vec<String> = (0..30).map(|i| format!("channel{i}")).collect();
     let names: Vec<[&str; 1]> = names.iter().map(|n| [n.as_str()]).collect();

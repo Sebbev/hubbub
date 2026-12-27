@@ -9,7 +9,7 @@ use crate::{
     panels::{MentionsPanel, NotesPanel, QueuePanel, SearchPanel, ShowUser},
     settings_view::{SettingsEvent, SettingsView},
     stage::{Stage, StageEvent},
-    ui::{self, Look},
+    ui::{self, Dragged, Look, What},
     windows,
 };
 use chat_core::{
@@ -19,10 +19,10 @@ use chat_core::{
     settings::{Tab, Workspace as Layout},
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, DragMoveEvent, Entity, EntityId, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
-    px, size,
+    AnyElement, App, AppContext, Bounds, Context, DragMoveEvent, Entity, EntityId, FocusHandle,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    prelude::FluentBuilder, px, size,
 };
 use gpui_component::{
     TitleBar,
@@ -48,8 +48,19 @@ impl TabView {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Place {
     Tab,
+    Left,
     Right,
+    Up,
     Down,
+}
+
+/// The nearest side of a chat.
+fn nearest(at: Point<Pixels>, chat: Bounds<Pixels>) -> Place {
+    let x = (at.x - chat.left()) / chat.size.width;
+    let y = (at.y - chat.top()) / chat.size.height;
+    let sides = [(x, Place::Left), (1. - x, Place::Right), (y, Place::Up), (1. - y, Place::Down)];
+    let closest = sides.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
+    closest.expect("there are four").1
 }
 
 enum Side {
@@ -82,6 +93,8 @@ pub struct Workspace {
     chat_width: Pixels,
     saving_width: Task<()>,
     join: Option<Join>,
+    /// Where the dragged chats go when they are let go of: which side of which chat.
+    landing: Option<(EntityId, Place)>,
     asking_to_close: bool,
     focus: FocusHandle,
     /// Takes the keyboard while a dialog is open.
@@ -91,23 +104,6 @@ pub struct Workspace {
     own_id: EntityId,
     subscriptions: Vec<Subscription>,
     pane_events: Vec<(EntityId, Subscription)>,
-}
-
-#[derive(Clone)]
-struct DraggedTab(usize, SharedString);
-
-impl Render for DraggedTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = ui::palette(cx);
-        div()
-            .px(px(12.))
-            .py(px(5.))
-            .rounded(px(6.))
-            .bg(p.raised)
-            .text_color(p.text)
-            .text_size(px(12.5))
-            .child(self.1.clone())
-    }
 }
 
 /// The line between the stream and the chats.
@@ -165,6 +161,7 @@ impl Workspace {
             chat_width: px(hub.read(cx).settings.player.chat_width),
             saving_width: Task::ready(()),
             join: None,
+            landing: None,
             asking_to_close: false,
             focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
@@ -384,42 +381,137 @@ impl Workspace {
         let Some(pane) = self.pane(login, window, cx) else { return };
         let id = pane.entity_id();
         let at = self.focused_pane().map(|p| p.entity_id());
-        match (place, self.tabs.get_mut(self.active)) {
-            (Place::Right, Some(tab)) => {
-                let after =
-                    tab.columns.iter().position(|c| c.iter().any(|p| Some(p.entity_id()) == at));
-                tab.columns.insert(after.map_or(tab.columns.len(), |ix| ix + 1), vec![pane]);
-            }
-            (Place::Down, Some(tab)) => {
-                let columns = &mut tab.columns;
-                let ix = columns.iter().position(|c| c.iter().any(|p| Some(p.entity_id()) == at));
-                let column = &mut columns[ix.unwrap_or(0)];
-                let row = column.iter().position(|p| Some(p.entity_id()) == at);
-                column.insert(row.map_or(column.len(), |ix| ix + 1), pane);
-            }
-            _ => {
-                self.add_tab(vec![vec![pane]]);
-                self.active = self.tabs.len() - 1;
-            }
-        }
+        self.insert(vec![vec![pane]], place, at);
         self.focused = Some(id);
         self.save(window, cx);
         self.focus_active(window, cx);
     }
 
-    fn remove(&mut self, pane: EntityId) -> bool {
-        let before: usize = self.tabs.iter().map(|t| t.panes().count()).sum();
+    /// Puts chats next to the one called `at`, or in a tab of their own, and
+    /// goes to that tab.
+    fn insert(&mut self, chats: Vec<Column>, place: Place, at: Option<EntityId>) {
+        let found = self.tabs.iter().enumerate().find_map(|(ix, tab)| {
+            let mut columns = tab.columns.iter().enumerate();
+            let (column, row) = columns.find_map(|(column, panes)| {
+                Some((column, panes.iter().position(|p| Some(p.entity_id()) == at)?))
+            })?;
+            Some((ix, column, row))
+        });
+        let Some((ix, column, row)) = found.filter(|_| place != Place::Tab) else {
+            self.add_tab(chats);
+            self.active = self.tabs.len() - 1;
+            return;
+        };
+        self.active = ix;
+        let columns = &mut self.tabs[ix].columns;
+        match place {
+            Place::Left | Place::Right | Place::Tab => {
+                let to = column + usize::from(place == Place::Right);
+                columns.splice(to..to, chats);
+            }
+            Place::Up | Place::Down => {
+                let to = row + usize::from(place == Place::Down);
+                columns[column].splice(to..to, chats.into_iter().flatten());
+            }
+        }
+    }
+
+    /// Takes a chat out of its tab without closing it.
+    fn take(&mut self, pane: EntityId) -> Option<Entity<ChatPane>> {
         let current = self.tab().map(|t| t.id);
+        let taken = self.tabs.iter().flat_map(TabView::panes).find(|p| p.entity_id() == pane);
+        let taken = taken?.clone();
         for tab in &mut self.tabs {
             tab.columns.iter_mut().for_each(|c| c.retain(|p| p.entity_id() != pane));
             tab.columns.retain(|c| !c.is_empty());
         }
         self.tabs.retain(|t| !t.columns.is_empty());
-        self.pane_events.retain(|(id, _)| *id != pane);
         // Stay on the same tab, or its neighbor if it is gone.
         let same = self.tabs.iter().position(|t| Some(t.id) == current);
         self.active = same.unwrap_or(self.active.min(self.tabs.len().saturating_sub(1)));
-        before != self.tabs.iter().map(|t| t.panes().count()).sum::<usize>()
+        Some(taken)
+    }
+
+    fn remove(&mut self, pane: EntityId) -> bool {
+        self.pane_events.retain(|(id, _)| *id != pane);
+        self.take(pane).is_some()
+    }
+
+    /// Follows chats that are dragged over the chat called `over`.
+    fn drag_chats(
+        &mut self,
+        over: EntityId,
+        drag: &DragMoveEvent<Dragged>,
+        cx: &mut Context<Self>,
+    ) {
+        if !drag.bounds.contains(&drag.event.position) {
+            return;
+        }
+        // Nothing can go beside itself.
+        let fits = match drag.drag(cx).what {
+            What::Chat(id) => id != over,
+            What::Tab(id) => self.tab().is_some_and(|t| t.id != id),
+        };
+        self.set_landing(fits.then(|| (over, nearest(drag.event.position, drag.bounds))), cx);
+    }
+
+    fn set_landing(&mut self, landing: Option<(EntityId, Place)>, cx: &mut Context<Self>) {
+        if self.landing != landing {
+            self.landing = landing;
+            cx.notify();
+        }
+    }
+
+    /// Lets go of what is dragged at the place that was shown.
+    fn land(&mut self, what: What, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((at, place)) = self.landing.take() else { return };
+        let chats = match what {
+            What::Tab(id) => {
+                let Some(ix) = self.tabs.iter().position(|t| t.id == id) else { return };
+                self.tabs.remove(ix).columns
+            }
+            What::Chat(id) => match self.take(id) {
+                Some(pane) => vec![vec![pane]],
+                None => return,
+            },
+        };
+        self.focused = chats.iter().flatten().next().map(|p| p.entity_id());
+        self.insert(chats, place, Some(at));
+        self.save(window, cx);
+        self.focus_active(window, cx);
+    }
+
+    /// Lets go of what is dragged on a tab, or behind the last one.
+    fn drop_on_tabs(
+        &mut self,
+        what: What,
+        tab: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.landing = None;
+        let to = tab.unwrap_or(self.tabs.len().saturating_sub(1));
+        let home = |t: &TabView| match what {
+            What::Tab(id) => t.id == id,
+            What::Chat(id) => t.panes().any(|p| p.entity_id() == id),
+        };
+        let Some(from) = self.tabs.iter().position(home) else { return };
+        match what {
+            // One of several, so it gets a tab of its own.
+            What::Chat(id) if self.tabs[from].panes().count() > 1 => {
+                let Some(pane) = self.take(id) else { return };
+                self.insert(vec![vec![pane]], Place::Tab, None);
+                if let Some(to) = tab {
+                    let own = self.tabs.remove(self.active);
+                    self.tabs.insert(to, own);
+                    self.active = to;
+                }
+                self.focused = Some(id);
+                self.save(window, cx);
+                self.focus_active(window, cx);
+            }
+            _ => self.move_tab(from, to, window, cx),
+        }
     }
 
     fn close(&mut self, pane: EntityId, window: &mut Window, cx: &mut Context<Self>) {
@@ -703,7 +795,7 @@ impl Workspace {
                 names.push(login);
             }
             let label: SharedString = names.join(" + ").into();
-            let dragged = DraggedTab(ix, label.clone());
+            let dragged = Dragged::new(What::Tab(tab.id), label.clone());
             let (hover, drop) = (p.raised.opacity(0.6), p.accent.opacity(0.25));
             let first = tab.panes().next().map(|p| p.entity_id());
             tabs.push(
@@ -749,10 +841,10 @@ impl Workspace {
                             })),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| this.go_to(ix, window, cx)))
-                    .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-                    .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(drop))
-                    .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
-                        this.move_tab(dragged.0, ix, window, cx);
+                    .on_drag(dragged, Dragged::show)
+                    .drag_over::<Dragged>(move |s, _, _, _| s.bg(drop))
+                    .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
+                        this.drop_on_tabs(dragged.what, Some(ix), window, cx);
                     })),
             );
         }
@@ -885,7 +977,11 @@ impl Workspace {
                             // Always leaves some of the bar to move the window by.
                             .child(
                                 div()
+                                    .id("bar")
                                     .debug_selector(|| "bar".into())
+                                    .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| {
+                                        this.drop_on_tabs(dragged.what, None, window, cx);
+                                    }))
                                     .flex_1()
                                     .h_full()
                                     .min_w(px(40.)),
@@ -927,14 +1023,38 @@ impl Workspace {
         };
         let several = tab.panes().count() > 1;
         let focused = self.focused_pane().map(|p| p.entity_id());
-        let cell = |pane: &Entity<ChatPane>| {
-            let on = several && Some(pane.entity_id()) == focused;
+        let landing = self.landing.filter(|_| cx.has_active_drag());
+        // Shows the half that dragged chats will take.
+        let half = |place: Place| {
             div()
+                .debug_selector(|| "landing".into())
+                .absolute()
+                .map(|d| match place {
+                    Place::Left => d.left_0().top_0().h_full().w_1_2(),
+                    Place::Up => d.left_0().top_0().w_full().h_1_2(),
+                    Place::Down => d.left_0().bottom_0().w_full().h_1_2(),
+                    Place::Right | Place::Tab => d.right_0().top_0().h_full().w_1_2(),
+                })
+                .border_2()
+                .border_color(p.accent)
+                .bg(p.accent.opacity(0.25))
+        };
+        let cell = |pane: &Entity<ChatPane>| {
+            let id = pane.entity_id();
+            let on = several && Some(id) == focused;
+            let here =
+                landing.filter(|(at, place)| *at == id && matches!(place, Place::Up | Place::Down));
+            div()
+                .relative()
+                .on_drag_move(cx.listener(move |this, drag: &DragMoveEvent<Dragged>, _, cx| {
+                    this.drag_chats(id, drag, cx);
+                }))
                 .size_full()
                 .overflow_hidden()
                 .border_t_2()
                 .border_color(if on { p.accent } else { p.background })
                 .child(pane.clone())
+                .children(here.map(|(_, place)| half(place)))
         };
         let columns = tab.columns.iter().enumerate().map(|(ix, column)| {
             let content = match column.as_slice() {
@@ -945,11 +1065,38 @@ impl Workspace {
                     }))
                     .into_any_element(),
             };
-            resizable_panel().size_range(px(200.)..px(6000.)).child(content)
+            // A column next to this one is as high as all of it.
+            let beside = landing.filter(|(at, place)| {
+                matches!(place, Place::Left | Place::Right)
+                    && column.iter().any(|p| p.entity_id() == *at)
+            });
+            resizable_panel().size_range(px(200.)..px(6000.)).child(
+                div()
+                    .relative()
+                    .size_full()
+                    .child(content)
+                    .children(beside.map(|(_, place)| half(place))),
+            )
         });
         let columns: Vec<_> = columns.collect();
         // A new ID when the number of columns changes, so they share the space again.
-        h_resizable(("columns", tab.id * 100 + columns.len())).children(columns).into_any_element()
+        let chats = h_resizable(("columns", tab.id * 100 + columns.len())).children(columns);
+        div()
+            .relative()
+            .size_full()
+            .on_drag_move(cx.listener(|this, drag: &DragMoveEvent<Dragged>, _, cx| {
+                if !drag.bounds.contains(&drag.event.position) {
+                    this.set_landing(None, cx);
+                }
+            }))
+            .child(chats)
+            // Above everything in the chats, so nothing in there gets in the way.
+            .when(landing.is_some(), |d| {
+                d.child(div().id("land").absolute().inset_0().occlude().on_drop(cx.listener(
+                    |this, dragged: &Dragged, window, cx| this.land(dragged.what, window, cx),
+                )))
+            })
+            .into_any_element()
     }
 
     /// The chats, and the stream beside them or above them if there is one.
@@ -1100,6 +1247,8 @@ impl Workspace {
                 Place::Tab => "Open a chat",
                 Place::Right => "Open a chat to the right",
                 Place::Down => "Open a chat below",
+                Place::Left => "Open a chat on the left",
+                Place::Up => "Open a chat above",
             };
             card()
                 .child(heading(title))

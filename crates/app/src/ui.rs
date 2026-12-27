@@ -2,9 +2,10 @@
 
 use crate::{hub::Hub, theme::Palette};
 use gpui::{
-    AnyElement, App, AssetSource, Div, ElementId, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Svg,
-    div, prelude::FluentBuilder, px, svg,
+    AnyElement, App, AppContext, AssetSource, Context, Div, ElementId, Entity, EntityId,
+    FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Svg, Window, div,
+    prelude::FluentBuilder, px, svg,
 };
 use gpui_component::tooltip::Tooltip;
 
@@ -163,4 +164,48 @@ pub fn count_badge(count: usize, background: Hsla, text: Hsla) -> Div {
         .text_size(px(10.5))
         .font_weight(FontWeight::BOLD)
         .child(label)
+}
+
+/// What can be dragged to another place in the main window.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum What {
+    /// By the ID of the tab.
+    Tab(usize),
+    Chat(EntityId),
+}
+
+#[derive(Clone)]
+pub struct Dragged {
+    pub what: What,
+    label: SharedString,
+    /// Where it was picked up, from its own corner.
+    held: Point<Pixels>,
+}
+
+impl Dragged {
+    pub fn new(what: What, label: SharedString) -> Self {
+        Self { what, label, held: Point::default() }
+    }
+
+    /// For `on_drag`.
+    pub fn show(&self, held: Point<Pixels>, _: &mut Window, cx: &mut App) -> Entity<Self> {
+        cx.new(|_| Self { held, ..self.clone() })
+    }
+}
+
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        // Drawn from the corner of what was picked up, which can be far from the mouse.
+        div().pl(self.held.x + px(10.)).pt(self.held.y + px(10.)).child(
+            div()
+                .px(px(12.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .bg(p.raised)
+                .text_color(p.text)
+                .text_size(px(12.5))
+                .child(self.label.clone()),
+        )
+    }
 }

@@ -9,7 +9,7 @@ use crate::{
     picker::{EmotePicker, PickerEvent},
     row::{Hit, Row, RowElement, RowEvents},
     select::{DRAG, Drawn, Place, Selection, place_at},
-    ui::{self, Look},
+    ui::{self, Dragged, Look, What},
 };
 use chat_core::{
     Command,
@@ -1124,6 +1124,8 @@ impl ChatPane {
         let p = ui::palette(cx);
         let hub = self.hub.read(cx);
         let muted = hub.settings.channel(&self.login).muted;
+        let dragged = Dragged::new(What::Chat(cx.entity_id()), self.login.clone().into());
+        let grab = format!("grab-{}", self.login);
         let status = match (hub.connected, self.channel.read(cx).id.is_some()) {
             (false, _) => Some("Connecting…"),
             (true, false) => Some("Joining…"),
@@ -1140,17 +1142,30 @@ impl ChatPane {
             .border_b_1()
             .border_color(p.border)
             .child(
+                // Without the buttons, or a slightly shaky click on one would drag.
                 div()
+                    .id("grab")
+                    .debug_selector(move || grab)
+                    .flex()
+                    .flex_1()
+                    .h_full()
                     .min_w(px(0.))
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.login.clone()),
+                    .items_center()
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.login.clone()),
+                    )
+                    .when(muted, |d| d.child(div().pl(px(6.)).child(ui::icon("bell-off", p.dim))))
+                    .children(
+                        status.map(|s| {
+                            div().pl(px(8.)).text_size(px(12.)).text_color(p.dim).child(s)
+                        }),
+                    )
+                    .when(!self.alone, |d| d.on_drag(dragged, Dragged::show)),
             )
-            .when(muted, |d| d.child(div().pl(px(6.)).child(ui::icon("bell-off", p.dim))))
-            .children(
-                status.map(|s| div().pl(px(8.)).text_size(px(12.)).text_color(p.dim).child(s)),
-            )
-            .child(div().flex_1())
             .child(self.watch_button(cx))
             .child(ui::icon_button("options", "ellipsis", "Channel options", &p).on_click(
                 cx.listener(|this, _, _, cx| {
