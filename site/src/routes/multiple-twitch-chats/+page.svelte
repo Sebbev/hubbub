@@ -4,8 +4,8 @@
 </script>
 
 <Seo
-	title="How to keep several Twitch chats open at once | Hubbub"
-	description="Two ways to read many Twitch chats at the same time: Twitch's own popout chat in browser windows, or a desktop app that puts them side by side."
+	title="Multiple Twitch chats at once, in one window or many | Hubbub"
+	description="The popout chat link for any Twitch channel, how to get chat in a separate window or on a second monitor, and how to read many chats side by side."
 />
 
 <Article title="Several Twitch chats at once">
@@ -14,7 +14,7 @@
 		its own, or use a chat app that puts them next to each other.
 	</p>
 
-	<h2>In your browser</h2>
+	<h2>Pop out a chat in your browser</h2>
 	<p>
 		Every channel has a page with only its chat. Put the channel's name in this address and open it
 		in a new window:
@@ -26,7 +26,16 @@
 		knows about its own mentions.
 	</p>
 
-	<h2>In Hubbub</h2>
+	<h2>On a second monitor, or on top of a game</h2>
+	<p>
+		A popped-out chat is a normal window, so drag it to the screen you want. To keep it above other
+		windows on Windows, Microsoft's free PowerToys has
+		<a href="https://learn.microsoft.com/en-us/windows/powertoys/always-on-top">Always On Top</a>:
+		click the chat and press <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>T</kbd>. It works for Hubbub's
+		windows too. A game may still cover it unless the game runs in a window or borderless.
+	</p>
+
+	<h2>Many chats in one window with Hubbub</h2>
 	<p>Hubbub is a desktop chat app where many chats share a window. You can combine:</p>
 	<ul>
 		<li>
@@ -44,14 +53,21 @@
 		another for a tournament with a dozen channels.
 	</p>
 	<p>
-		Mentions from all of the chats end up in <a href="/">one list</a>, and the chats can keep
-		running with the window closed.
+		Mentions from all of the chats end up in
+		<a href="/twitch-mention-notifications/">one list</a>, and the chats can keep running with the
+		window closed.
 	</p>
 
 	<h2>Does it slow the computer down?</h2>
 	<p>
 		We ran Hubbub on a Windows PC with 200 messages coming in every second. It used about 2% of one
 		processor core and 92 MB of memory. Most channels are far quieter than that.
+	</p>
+
+	<h2>Twitch together with YouTube or Kick?</h2>
+	<p>
+		"Multi chat" can also mean one chat that mixes several sites. Hubbub doesn't do that. It is only
+		for Twitch.
 	</p>
 
 	<h2>If you moderate them all</h2>

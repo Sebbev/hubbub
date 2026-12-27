@@ -107,7 +107,10 @@
 	<p>All of these can be changed to keys you prefer.</p>
 
 	<h2>Or write a command</h2>
-	<p>Lengths are written like 30s, 10m, 1h or 2d.</p>
+	<p>
+		Lengths are written like 30s, 10m, 1h or 2d. There is also a
+		<a href="/twitch-mod-commands/">list of all the commands Twitch has for mods</a>.
+	</p>
 	<div class="table">
 		<table>
 			<tbody>

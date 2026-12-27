@@ -23,7 +23,7 @@
 		font-size: clamp(2.6rem, 6.5vw, 5.4rem);
 	}
 	article > :global(p),
-	article > :global(ul) {
+	article > :global(:is(ul, ol)) {
 		max-width: 42rem;
 		margin-block: 0 1.1rem;
 	}
@@ -36,8 +36,22 @@
 		margin-block: 3.5rem 1.1rem;
 		font-size: clamp(1.7rem, 3vw, 2.4rem);
 	}
-	article > :global(ul) {
+	article > :global(h3) {
+		margin-block: 2rem 0.6rem;
+		font-size: 1.25rem;
+	}
+	article > :global(:is(ul, ol)) {
 		padding-left: 1.2rem;
+	}
+	article > :global(picture) {
+		display: block;
+		max-width: 52rem;
+		margin-block: 1.8rem;
+	}
+	article > :global(picture img) {
+		width: 100%;
+		height: auto;
+		border-radius: 0.6rem;
 	}
 	article :global(li) {
 		margin-bottom: 0.4rem;

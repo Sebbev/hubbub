@@ -96,6 +96,7 @@
 			<p>
 				Add words of your own to watch for, get a notification when you're in another window, and
 				set hours when you'd rather not.
+				<a href="/twitch-mention-notifications/">Set up notifications</a>.
 			</p>
 		</div>
 		<enhanced:img
@@ -116,9 +117,9 @@
 		<div>
 			<h2>Who was that again?</h2>
 			<p>
-				Click a name to see when they joined Twitch and what they've written. You can mention,
-				whisper, time out or ban them from there. Mods and streamers also see how long they've
-				followed.
+				Click a name to see when they joined Twitch and what they've written, or
+				<a href="/twitch-chat-logs/">search everything you've read</a>. You can mention, whisper,
+				time out or ban them from there. Mods and streamers also see how long they've followed.
 			</p>
 			<p>
 				Write a note about someone and a small icon marks them in the chat from then on. All your

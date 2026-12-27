@@ -27,7 +27,10 @@ export const systems = downloads.mac ? 'Windows and Mac' : 'Windows';
 export const pages = [
 	{ path: '/', name: 'Hubbub' },
 	{ path: '/multiple-twitch-chats/', name: 'Several Twitch chats at once' },
+	{ path: '/twitch-mention-notifications/', name: 'Mention notifications' },
+	{ path: '/twitch-chat-logs/', name: 'Finding old messages' },
+	{ path: '/twitch-mod-commands/', name: 'Twitch mod commands' },
 	{ path: '/twitch-moderation-shortcuts/', name: 'Moderation shortcuts' },
-	{ path: '/chatterino-alternative/', name: 'Hubbub and Chatterino' },
+	{ path: '/chatterino-alternative/', name: 'Hubbub, Chatterino and Chatty' },
 	{ path: '/privacy/', name: 'Privacy' }
 ];
