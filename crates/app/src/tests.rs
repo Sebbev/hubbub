@@ -1790,6 +1790,82 @@ fn a_user_card_keeps_up_and_helps_to_write(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_user_card_moves_and_gets_its_own_window(cx: &mut TestAppContext) {
+    let mut app = start("move-card", &[&["ann", "cid"], &["bob"]], cx);
+    app.sign_in();
+    app.resize(1200., 800.);
+    app.say("ann", "1", "eve", "hello");
+    let user =
+        |login: &str| User { id: format!("id-{login}"), login: login.into(), name: login.into() };
+    let ann = app.pane();
+    assert_eq!(ann.read_with(app.cx, |p, _| p.login.clone()), "ann");
+    let open = |app: &mut App, login: &str| {
+        ann.update(app.cx, |pane, cx| pane.open_card(user(login), cx));
+        app.at("card-grip").expect("open")
+    };
+
+    // Over the chat next to it, and the next one opens there too.
+    let grip = open(&mut app, "eve");
+    let by = point(px(400.), px(100.));
+    app.drag(grip.center(), grip.center() + by);
+    let moved = app.at("card-grip").unwrap();
+    assert!((moved.left() - grip.left() - by.x).abs() < px(3.), "{grip:?} {moved:?}");
+    assert!((moved.top() - grip.top() - by.y).abs() < px(3.), "{grip:?} {moved:?}");
+    let mention = app.at("card-mention").unwrap().center();
+    app.cx.simulate_click(mention, Modifiers::default());
+    assert_eq!(app.typed(), "@eve ", "it still works there");
+    assert_eq!(open(&mut app, "zed"), moved);
+    // It never ends up where it can't be reached.
+    app.resize(700., 500.);
+    let grip = app.at("card-grip").unwrap();
+    assert!(grip.right() < px(700.) && grip.bottom() < px(500.), "{grip:?}");
+    app.resize(1200., 800.);
+
+    // A dialog is above it.
+    app.keys("main-t");
+    let over = app.at("card-grip").unwrap().center();
+    app.cx.simulate_click(over, Modifiers::default());
+    assert!(app.at("dialog").is_none(), "a click beside the dialog closes that");
+
+    // Let go outside the window. The mouse only has to leave, not the popup.
+    let cards = |app: &App| app.hub.read_with(app.cx, |hub, _| hub.cards.clone());
+    let grip = open(&mut app, "eve");
+    app.drag(grip.center(), point(px(1300.), px(300.)));
+    assert!(ann.read_with(app.cx, |pane, _| pane.user_card().is_none()));
+    assert_eq!(cards(&app).len(), 1);
+    let (card, window) = cards(&app)[0].clone();
+    let card = card.upgrade().unwrap();
+    app.say("ann", "2", "eve", "still here");
+    assert_eq!(card.read_with(app.cx, |card, _| card.texts()), ["still here", "hello"]);
+
+    // It writes in its chat, and brings that to the front.
+    app.keys("main-2");
+    assert_eq!(app.pane().read_with(app.cx, |p, _| p.login.clone()), "bob");
+    let mut own = gpui::VisualTestContext::from_window(window, app.cx);
+    own.run_until_parked();
+    assert!(own.debug_bounds("card-window").is_none(), "it already has one");
+    let mention = own.debug_bounds("card-mention").unwrap().center();
+    own.simulate_click(mention, Modifiers::default());
+    own.run_until_parked();
+    assert_eq!(app.pane().read_with(app.cx, |p, _| p.login.clone()), "ann");
+    assert_eq!(app.typed(), "@eve @eve ");
+
+    // Several people at once, but nobody twice. The button does the same.
+    for login in ["eve", "zed"] {
+        open(&mut app, login);
+        let button = app.at("card-window").unwrap().center();
+        app.cx.simulate_click(button, Modifiers::default());
+        app.cx.run_until_parked();
+    }
+    assert_eq!(cards(&app).len(), 2);
+
+    // They go when their chat does.
+    ann.update(app.cx, |_, cx| cx.emit(crate::pane::PaneEvent::Close));
+    app.cx.run_until_parked();
+    assert_eq!(cards(&app).len(), 0);
+}
+
+#[gpui::test]
 fn text_in_the_chat_can_be_selected(cx: &mut TestAppContext) {
     let mut app = start("select", &[&["ann"]], cx);
     app.sign_in();

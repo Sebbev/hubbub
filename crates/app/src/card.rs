@@ -18,17 +18,23 @@ use chat_core::{
     notes::MAX_NOTE,
 };
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, DispatchPhase, Entity, EventEmitter, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, RenderImage, ScrollHandle, StatefulInteractiveElement,
-    Styled, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle,
+    FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, ScrollHandle,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::{
     Sizable,
     input::{Escape, Input, InputEvent, InputState},
     tooltip::Tooltip,
 };
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 /// How many messages are listed.
 const LISTED: usize = 100;
@@ -39,7 +45,23 @@ const DAY_MS: i64 = 86_400_000;
 /// An account this young stands out.
 const NEW_ACCOUNT_DAYS: i64 = 7;
 
-pub struct Close;
+pub enum CardEvent {
+    Close,
+    /// Dragged: where its corner goes, in the window.
+    Moved(Point<Pixels>),
+    /// Wants a window of its own, with its corner there.
+    Leave(Point<Pixels>),
+}
+
+/// The popup is being dragged.
+struct Grab {
+    start: Point<Pixels>,
+    /// From the popup's corner.
+    held: Point<Pixels>,
+    moving: bool,
+    /// The mouse is past the edge of the window.
+    outside: bool,
+}
 
 /// The mouse button is down on a message.
 struct Press {
@@ -92,6 +114,11 @@ pub struct UserCard {
     pub user: User,
     channel: Entity<Channel>,
     pane: WeakEntity<ChatPane>,
+    /// What takes the keyboard when this has a window of its own.
+    own_focus: Option<FocusHandle>,
+    grab: Option<Grab>,
+    /// Where it was drawn.
+    frame: Rc<Cell<Bounds<Pixels>>>,
     color: Option<u32>,
     badges: Vec<Badge>,
     person: Option<Person>,
@@ -115,7 +142,7 @@ pub struct UserCard {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<Close> for UserCard {}
+impl EventEmitter<CardEvent> for UserCard {}
 
 /// "3 years", "5 months" or "2 days".
 fn age(ms: i64) -> String {
@@ -169,6 +196,9 @@ impl UserCard {
             user,
             channel,
             pane,
+            own_focus: None,
+            grab: None,
+            frame: Rc::default(),
             color: None,
             badges: Vec::new(),
             person: None,
@@ -189,6 +219,49 @@ impl UserCard {
         this.read_logs(Duration::ZERO, cx);
         this.chat_changed(cx);
         this
+    }
+
+    pub fn channel(&self) -> &Entity<Channel> {
+        &self.channel
+    }
+
+    /// From now on it is all there is in a window of its own.
+    pub fn moved_out(&mut self, focus: FocusHandle, cx: &mut Context<Self>) {
+        // The text field for it belongs to the old window.
+        self.save_note(cx);
+        self.own_focus = Some(focus);
+        cx.notify();
+    }
+
+    /// The chat is somewhere else now.
+    pub fn belongs_to(&mut self, pane: WeakEntity<ChatPane>) {
+        self.pane = pane;
+    }
+
+    /// Does something in the chat this came from, also if that is in another window.
+    fn in_chat(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut ChatPane, &mut Window, &mut Context<ChatPane>) + 'static,
+    ) {
+        if self.own_focus.is_none() {
+            self.pane.update(cx, |pane, cx| act(pane, window, cx)).ok();
+            return;
+        }
+        let Some(pane) = self.pane.upgrade() else { return };
+        cx.defer(move |cx| {
+            let (home, login) = pane.read_with(cx, |pane, _| (pane.window, pane.login.clone()));
+            home.update(cx, |_, window, cx| {
+                window.activate_window();
+                Hub::global(cx).update(cx, |_, cx| cx.emit(HubEvent::Show(login)));
+                // After its tab has come to the front.
+                window.defer(cx, move |window, cx| {
+                    pane.update(cx, |pane, cx| act(pane, window, cx));
+                });
+            })
+            .ok();
+        });
     }
 
     #[cfg(test)]
@@ -326,6 +399,33 @@ impl UserCard {
         }
     }
 
+    // Dragging
+
+    fn grabbed(&mut self, event: &MouseDownEvent) {
+        if self.own_focus.is_none() {
+            let (start, held) = (event.position, event.position - self.frame.get().origin);
+            self.grab = Some(Grab { start, held, moving: false, outside: false });
+        }
+    }
+
+    /// Whether the mouse moves the popup.
+    fn dragged(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(grab) = &mut self.grab else { return false };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.grab = None;
+            cx.notify();
+            return true;
+        }
+        let (at, far) = (event.position, event.position - grab.start);
+        grab.moving |= far.x.abs() > DRAG || far.y.abs() > DRAG;
+        grab.outside = !Bounds::new(Point::default(), window.viewport_size()).contains(&at);
+        if grab.moving {
+            cx.emit(CardEvent::Moved(at - grab.held));
+            cx.notify();
+        }
+        true
+    }
+
     // Selecting
 
     fn pressed(&mut self, hit: Option<Hit>, event: &MouseDownEvent, cx: &mut Context<Self>) {
@@ -351,6 +451,9 @@ impl UserCard {
     }
 
     fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dragged(event, window, cx) {
+            return;
+        }
         let Some(press) = &mut self.press else { return };
         if event.pressed_button != Some(MouseButton::Left) {
             // It was let go outside the window.
@@ -412,12 +515,17 @@ impl UserCard {
         let Some(press) = self.press.take() else { return };
         self.selection.take_if(|selection| selection.is_empty());
         if self.selection.is_some() {
-            self.pane.update(cx, |pane, cx| pane.selected_in_card(window, cx)).ok();
+            match &self.own_focus {
+                Some(focus) => focus.focus(window, cx),
+                None => self.in_chat(window, cx, |pane, window, cx| {
+                    pane.selected_in_card(window, cx);
+                }),
+            }
         } else if !press.selects {
             match press.hit {
                 Some(Hit::Link(url)) => cx.open_url(&url),
                 Some(Hit::Mention(name)) => {
-                    self.pane.update(cx, |pane, cx| pane.open_mentioned(name, cx)).ok();
+                    self.in_chat(window, cx, |pane, _, cx| pane.open_mentioned(name, cx));
                 }
                 _ => {}
             }
@@ -461,7 +569,17 @@ impl UserCard {
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                    released.update(cx, |card, cx| card.released(window, cx)).ok();
+                    released
+                        .update(cx, |card, cx| {
+                            if let Some(grab) = card.grab.take() {
+                                if grab.moving && grab.outside {
+                                    cx.emit(CardEvent::Leave(event.position - grab.held));
+                                }
+                                cx.notify();
+                            }
+                            card.released(window, cx);
+                        })
+                        .ok();
                 }
             });
         };
@@ -505,7 +623,12 @@ impl UserCard {
     }
 
     fn focus_chat(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pane.update(cx, |pane, cx| pane.focus(window, cx)).ok();
+        match &self.own_focus {
+            Some(focus) => focus.focus(window, cx),
+            None => {
+                self.pane.update(cx, |pane, cx| pane.focus(window, cx)).ok();
+            }
+        }
         cx.notify();
     }
 
@@ -714,11 +837,13 @@ impl UserCard {
         let p = ui::palette(cx);
         let can_whisper = Hub::global(cx).read(cx).account().is_some_and(|a| a.can(WHISPERS));
         let write = |id: &'static str, label: &'static str, whisper: bool| {
-            let (pane, user) = (self.pane.clone(), self.user.clone());
             ui::button(id, label, Look::Plain, &p).debug_selector(move || id.into()).on_click(
-                move |_, window, cx| {
-                    pane.update(cx, |pane, cx| pane.write_to(&user, whisper, window, cx)).ok();
-                },
+                cx.listener(move |this, _, window, cx| {
+                    let user = this.user.clone();
+                    this.in_chat(window, cx, move |pane, window, cx| {
+                        pane.write_to(&user, whisper, window, cx);
+                    });
+                }),
             )
         };
         div()
@@ -829,7 +954,25 @@ impl Render for UserCard {
                     .into_any_element()
             }
         };
+        let alone = self.own_focus.is_some();
+        let leaving = self.grab.as_ref().is_some_and(|grab| grab.moving && grab.outside);
+        let frame = self.frame.clone();
+        let grip = div()
+            .debug_selector(|| "card-grip".into())
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .gap(px(10.))
+            .child(self.picture(cx))
+            .child(self.about(cx))
+            .when(!alone, |d| {
+                d.cursor_grab().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event, _, _| this.grabbed(event)),
+                )
+            });
         div()
+            .relative()
             .occlude()
             .flex()
             .flex_col()
@@ -837,12 +980,22 @@ impl Render for UserCard {
             .size_full()
             .p(px(12.))
             .bg(p.surface)
-            .border_1()
-            .border_color(p.border)
-            .rounded(px(10.))
-            .shadow_lg()
+            .when(!alone, |d| {
+                let edge = if leaving { p.accent } else { p.border };
+                d.border_1().border_color(edge).rounded(px(10.)).shadow_lg()
+            })
             .child(
-                div().flex().gap(px(10.)).child(self.picture(cx)).child(self.about(cx)).child(
+                gpui::canvas(move |bounds, _, _| frame.set(bounds), |_, _, _, _| ())
+                    .absolute()
+                    .inset_0(),
+            )
+            .children(
+                leaving.then(|| {
+                    div().text_color(p.accent).child("Let go to give this its own window")
+                }),
+            )
+            .child(
+                div().flex().gap(px(10.)).child(grip).child(
                     div()
                         .flex()
                         .flex_none()
@@ -868,10 +1021,26 @@ impl Render for UserCard {
                                     cx.open_url(&format!("https://www.twitch.tv/{login}"));
                                 }),
                         )
-                        .child(
-                            ui::icon_button("close-card", "x", "Close", &p)
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
-                        ),
+                        .when(!alone, |d| {
+                            d.child(
+                                ui::icon_button(
+                                    "card-window",
+                                    "window-restore",
+                                    "Move to its own window",
+                                    &p,
+                                )
+                                .debug_selector(|| "card-window".into())
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        cx.emit(CardEvent::Leave(this.frame.get().origin));
+                                    },
+                                )),
+                            )
+                            .child(
+                                ui::icon_button("close-card", "x", "Close", &p)
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CardEvent::Close))),
+                            )
+                        }),
                 ),
             )
             .when(signed_in && !me, |d| {

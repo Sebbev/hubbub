@@ -2,6 +2,7 @@
 //! affects connections.
 
 use crate::{
+    card::UserCard,
     hub::{Hub, HubEvent},
     keys::{CloseChat, SelectMessage, ShowSettings, UndoModeration, WatchStream},
     pane::ChatPane,
@@ -9,11 +10,11 @@ use crate::{
     workspace::Workspace,
 };
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, Styled, Subscription, Window, WindowBounds, WindowOptions, div, px,
-    size,
+    AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Render, Styled,
+    Subscription, Window, WindowBounds, WindowOptions, div, point, px, size,
 };
-use gpui_component::{Root, TitleBar};
+use gpui_component::{Root, TitleBar, input::Copy};
 use std::collections::HashSet;
 
 fn options(width: f32, height: f32, title: &str, cx: &mut App) -> WindowOptions {
@@ -78,6 +79,134 @@ pub fn open_main(cx: &mut App) {
         anyhow::Ok(())
     })
     .detach();
+}
+
+/// A user popup that was dragged out of its window.
+struct CardWindow {
+    card: Entity<UserCard>,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl CardWindow {
+    fn new(card: Entity<UserCard>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        card.update(cx, |card, cx| card.moved_out(focus.clone(), cx));
+        let room = card.read(cx).channel().read(cx).login.clone();
+        let subscriptions = vec![
+            cx.observe_in(&Hub::global(cx), window, move |_, hub, window, cx| {
+                // Nothing new comes in once the chat is closed.
+                if !hub.read(cx).channels.contains_key(&room) {
+                    window.remove_window();
+                }
+                cx.notify();
+            }),
+            cx.on_release(|this, cx| {
+                let id = this.card.entity_id();
+                Hub::global(cx).update(cx, |hub, _| hub.cards.retain(|(c, _)| c.entity_id() != id));
+            }),
+        ];
+        Self { card, focus, _subscriptions: subscriptions }
+    }
+}
+
+impl Render for CardWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = ui::palette(cx);
+        let card = self.card.read(cx);
+        let title = format!("{} in {}", card.user.name, card.channel().read(cx).login);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.surface)
+            .text_color(p.text)
+            .text_size(px(13.5))
+            .key_context("Picking")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Copy, _, cx| {
+                match this.card.read(cx).selected_text(cx) {
+                    Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                    None => cx.propagate(),
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.card.update(cx, |card, cx| card.let_go(cx));
+                }
+            }))
+            .on_action(|_: &UndoModeration, _, cx| {
+                Hub::global(cx).update(cx, |hub, cx| hub.undo_last(cx));
+            })
+            .on_action(|_: &CloseChat, window, _| window.remove_window())
+            .on_action(|_: &ShowSettings, _, cx| show_settings(cx))
+            .child(
+                TitleBar::new()
+                    .h(CARD_BAR)
+                    .child(div().text_size(px(12.5)).text_color(p.dim).truncate().child(title)),
+            )
+            .child(div().flex_1().min_h(px(0.)).child(self.card.clone()))
+    }
+}
+
+const CARD_BAR: Pixels = px(38.);
+
+/// Gives a user popup its own window. `at` is where its corner was in the
+/// window `from`, which may be past the edges of that.
+pub fn open_card(card: Entity<UserCard>, from: AnyWindowHandle, at: Point<Pixels>, cx: &mut App) {
+    // Both windows may be busy until then.
+    cx.defer(move |cx| {
+        let hub = Hub::global(cx);
+        let who = |card: &Entity<UserCard>, cx: &App| {
+            let card = card.read(cx);
+            (card.user.login.clone(), card.channel().entity_id())
+        };
+        let new = who(&card, cx);
+        let same = hub
+            .read(cx)
+            .cards
+            .iter()
+            .find(|(old, _)| old.upgrade().is_some_and(|old| who(&old, cx) == new));
+        if let Some(window) = same.map(|(_, window)| *window)
+            && window.update(cx, |_, window, _| window.activate_window()).is_ok()
+        {
+            return;
+        }
+        let name = card.read(cx).user.name.clone();
+        let mut options = options(370., 520. + f32::from(CARD_BAR), &name, cx);
+        if let Ok(home) = from.update(cx, |_, window, _| window.bounds()) {
+            let size = options.window_bounds.map_or(home.size, |b| b.get_bounds().size);
+            // The popup itself stays where it was, below the new title bar.
+            let mut bounds = Bounds::new(home.origin + at - point(px(0.), CARD_BAR), size);
+            let displays = cx.displays();
+            let on = |spot: Point<Pixels>| displays.iter().find(|d| d.bounds().contains(&spot));
+            if let Some(display) = on(bounds.center()).or_else(|| on(home.center())) {
+                let area = display.bounds();
+                let last = area.bottom_right() - point(size.width, size.height);
+                bounds.origin = bounds.origin.min(&last).max(&area.origin);
+                options.display_id = Some(display.id());
+                options.window_bounds = Some(WindowBounds::Windowed(bounds));
+            }
+        }
+        let weak = card.downgrade();
+        let opened = cx.open_window(options, move |window, cx| {
+            hub.update(cx, |hub, _| hub.cards.push((weak, window.window_handle())));
+            let view = cx.new(|cx| CardWindow::new(card, window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
+        });
+        opened.detach();
+    });
+}
+
+/// They go with the main window.
+pub fn close_cards(cx: &mut App) {
+    let cards = Hub::global(cx).update(cx, |hub, _| std::mem::take(&mut hub.cards));
+    cx.defer(move |cx| {
+        for (_, window) in cards {
+            window.update(cx, |_, window, _| window.remove_window()).ok();
+        }
+    });
 }
 
 struct PopOut {

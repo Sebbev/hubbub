@@ -2,6 +2,7 @@
 //! keep running with all windows closed.
 
 use crate::{
+    card::UserCard,
     images::ImageStore,
     keys,
     my_stream::Own,
@@ -24,7 +25,7 @@ use chat_core::{
 };
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, EntityId, EventEmitter, Global, RenderImage,
-    SystemNotification, px,
+    SystemNotification, WeakEntity, px,
 };
 use image::Frame;
 use std::{
@@ -239,6 +240,8 @@ pub struct Hub {
     animating: bool,
     pub main_window: Option<AnyWindowHandle>,
     pub popouts: HashMap<String, AnyWindowHandle>,
+    /// User popups with a window of their own.
+    pub cards: Vec<(WeakEntity<UserCard>, AnyWindowHandle)>,
     pub player: Player,
     pub own: Own,
 }
@@ -312,6 +315,7 @@ impl Hub {
                 animating: false,
                 main_window: None,
                 popouts: HashMap::new(),
+                cards: Vec::new(),
                 own: Own::default(),
             };
             hub.was_streaming = hub.streaming();

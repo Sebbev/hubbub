@@ -1,7 +1,7 @@
 //! One chat: messages, composer, and everything that floats above them.
 
 use crate::{
-    card::{self, UserCard},
+    card::{CardEvent, UserCard},
     commands::{BUILT_IN, Who, expand},
     complete::{Suggestion, suggest, suggest_commands},
     hub::{Channel, Hub, HubEvent, SignIn, human, parse_duration},
@@ -10,6 +10,7 @@ use crate::{
     row::{Hit, Row, RowElement, RowEvents},
     select::{DRAG, Drawn, Place, Selection, place_at},
     ui::{self, Dragged, Look, What},
+    windows,
 };
 use chat_core::{
     Command,
@@ -21,12 +22,12 @@ use chat_core::{
     settings::Animation,
 };
 use gpui::{
-    Anchor, AnyElement, App, AppContext, Bounds, ClipboardItem, Context, DispatchPhase, Entity,
-    EventEmitter, FocusHandle, Focusable, FollowMode, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, anchored, deferred,
-    div, list, prelude::FluentBuilder, px, relative,
+    Anchor, AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context,
+    DispatchPhase, Entity, EventEmitter, FocusHandle, Focusable, FollowMode, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity,
+    Window, anchored, deferred, div, list, prelude::FluentBuilder, px, relative,
 };
 use gpui_component::{
     Sizable,
@@ -80,6 +81,10 @@ pub struct ChatPane {
     confirm_ban: bool,
     target_focus: FocusHandle,
     card: Option<Entity<UserCard>>,
+    /// Where the popup was dragged to. The next one opens there too.
+    card_at: Option<Point<Pixels>>,
+    /// The window this is in.
+    pub window: AnyWindowHandle,
     menu: Option<(Point<Pixels>, Rc<Row>)>,
     hover: Option<(String, Point<Pixels>)>,
     hovered_row: Option<Rc<Row>>,
@@ -157,7 +162,15 @@ impl ChatPane {
     ) -> Option<Entity<Self>> {
         let hub = Hub::global(cx);
         let channel = hub.read(cx).channels.get(login)?.clone();
-        Some(cx.new(|cx| Self::new(login.into(), channel, hub, alone, window, cx)))
+        let pane = cx.new(|cx| Self::new(login.into(), channel, hub.clone(), alone, window, cx));
+        // Popups that got a window of their own go on with this one.
+        let cards: Vec<_> = hub.read(cx).cards.iter().filter_map(|(c, _)| c.upgrade()).collect();
+        for card in cards {
+            if card.read(cx).channel().read(cx).login == login {
+                card.update(cx, |card, _| card.belongs_to(pane.downgrade()));
+            }
+        }
+        Some(pane)
     }
 
     fn new(
@@ -212,6 +225,8 @@ impl ChatPane {
             confirm_ban: false,
             target_focus: cx.focus_handle(),
             card: None,
+            card_at: None,
+            window: window.window_handle(),
             menu: None,
             hover: None,
             hovered_row: None,
@@ -578,8 +593,15 @@ impl ChatPane {
     pub fn open_card(&mut self, user: User, cx: &mut Context<Self>) {
         let (pane, channel) = (cx.weak_entity(), self.channel.clone());
         let card = cx.new(|cx| UserCard::new(user, channel, pane, cx));
-        self._card = Some(cx.subscribe(&card, |this, _, _: &card::Close, cx| {
-            this.card = None;
+        self._card = Some(cx.subscribe(&card, |this, card, event, cx| {
+            match event {
+                CardEvent::Moved(to) => this.card_at = Some(*to),
+                CardEvent::Close => this.card = None,
+                CardEvent::Leave(at) => {
+                    (this.card, this.card_at) = (None, None);
+                    windows::open_card(card, this.window, *at, cx);
+                }
+            }
             cx.notify();
         }));
         self.card = Some(card);
@@ -1599,7 +1621,7 @@ impl ChatPane {
         div().flex_none().relative().children(picker).child(bar).into_any_element()
     }
 
-    fn floating(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn floating(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = ui::palette(cx);
         let mut layers = Vec::new();
         if let Some(at) = self.left_tail_at.filter(|_| self.target.is_none()) {
@@ -1659,7 +1681,18 @@ impl ChatPane {
                     .into_any_element(),
             );
         }
-        if let Some(card) = &self.card {
+        if let Some((card, at)) = self.card.as_ref().zip(self.card_at) {
+            // Anywhere in the window, so also over other chats.
+            let (room, edge) = (window.viewport_size(), px(8.));
+            let card = div()
+                .w(px(370.).min(room.width - edge * 2.))
+                .h(px(520.).min(room.height - edge * 2.))
+                .child(card.clone());
+            layers.push(
+                deferred(anchored().position(at).snap_to_window_with_margin(edge).child(card))
+                    .into_any_element(),
+            );
+        } else if let Some(card) = &self.card {
             layers.push(
                 div()
                     .absolute()
@@ -1742,7 +1775,7 @@ pub fn emote_preview(
 }
 
 impl Render for ChatPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let following = self.list.is_following_tail();
         if following {
             self.left_tail_at = None;
@@ -1784,7 +1817,7 @@ impl Render for ChatPane {
                     }))
                     .child(self.messages(cx))
                     .child(self.mouse(cx))
-                    .children(self.floating(cx)),
+                    .children(self.floating(window, cx)),
             )
             .child(self.composer(cx))
     }

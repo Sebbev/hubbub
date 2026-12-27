@@ -21,7 +21,7 @@ use chat_core::{
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, DragMoveEvent, Entity, EntityId, FocusHandle,
     FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, deferred, div,
     prelude::FluentBuilder, px, size,
 };
 use gpui_component::{
@@ -145,6 +145,7 @@ impl Workspace {
             }),
             cx.observe_window_activation(window, |this, window, cx| this.report(window, cx)),
             cx.on_release(|this, cx| {
+                windows::close_cards(cx);
                 let id = this.own_id;
                 this.hub.update(cx, |hub, _| hub.remove_viewer(id));
             }),
@@ -1264,33 +1265,32 @@ impl Workspace {
         } else {
             return None;
         };
-        Some(
-            div()
-                .id("dimmed")
-                .key_context("Dialog")
-                .track_focus(&self.dialog_focus)
-                .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
-                .occlude()
-                .absolute()
-                .inset_0()
-                .p(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(gpui::black().opacity(0.45))
-                .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
-                // Clicks inside the dialog must not close it.
-                .child(
-                    div()
-                        .id("dialog")
-                        .debug_selector(|| "dialog".into())
-                        .max_h_full()
-                        .max_w_full()
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(content),
-                )
-                .into_any_element(),
-        )
+        let dialog = div()
+            .id("dimmed")
+            .key_context("Dialog")
+            .track_focus(&self.dialog_focus)
+            .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
+            .occlude()
+            .absolute()
+            .inset_0()
+            .p(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::black().opacity(0.45))
+            .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
+            // Clicks inside the dialog must not close it.
+            .child(
+                div()
+                    .id("dialog")
+                    .debug_selector(|| "dialog".into())
+                    .max_h_full()
+                    .max_w_full()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(content),
+            );
+        // Above a user popup that was dragged somewhere.
+        Some(deferred(dialog).with_priority(1).into_any_element())
     }
 }
 
