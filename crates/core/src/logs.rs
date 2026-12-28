@@ -229,6 +229,26 @@ fn prune(db: &Connection, keep_days: u32) -> Result<()> {
     Ok(())
 }
 
+/// Deletes everything that was logged so far.
+pub fn clear(path: &Path) -> Result<()> {
+    let db = connect(path)?;
+    // Without the trigger, SQLite needn't go through every message.
+    db.execute_batch(
+        "BEGIN IMMEDIATE;
+         DROP TRIGGER messages_removed;
+         DELETE FROM messages;
+         INSERT INTO messages_text (messages_text) VALUES ('delete-all');
+         DELETE FROM punishments;
+         DELETE FROM activity;
+         COMMIT;",
+    )?;
+    // Makes the trigger again.
+    let db = connect(path)?;
+    // The messages are gone even if someone else is using the file right now.
+    db.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);").ok();
+    Ok(())
+}
+
 fn write(db: &mut Connection, batch: Vec<Write>) -> Result<()> {
     let mut waiting = Vec::new();
     let tx = db.transaction()?;
@@ -456,6 +476,35 @@ mod tests {
     fn message(id: &str, login: &str, text: &str, at_ms: i64) -> Message {
         let user = User { id: format!("id-{login}"), login: login.into(), name: login.into() };
         Message { id: id.into(), user, text: text.into(), at_ms, ..Default::default() }
+    }
+
+    #[test]
+    fn clears_everything_and_goes_on() {
+        let dir = std::env::temp_dir().join(format!("chat-logs-clear-{}", std::process::id()));
+        let path = dir.join("logs.sqlite");
+        let writer = LogWriter::open(&path, 0).unwrap();
+        let now = crate::now_ms();
+        writer.message("ann", &message("1", "bob", "hello", now - 10 * 86_400_000));
+        writer.user_cleared("ann", "id-bob", "bob", None);
+        writer.flush();
+        clear(&path).unwrap();
+        let find = |text: &str| {
+            search(&path, &Query { text: text.into(), limit: 9, ..Default::default() })
+                .unwrap()
+                .len()
+        };
+        assert_eq!((find(""), find("hello")), (0, 0));
+        assert_eq!(user_stats(&path, "ann", "bob").unwrap().bans, 0);
+
+        // The same message can come again, and is found and pruned as ever.
+        writer.message("ann", &message("1", "bob", "hello", now - 10 * 86_400_000));
+        writer.message("ann", &message("2", "bob", "hello again", now));
+        writer.flush();
+        assert_eq!(find("hello"), 2);
+        writer.keep_days(5);
+        writer.flush();
+        assert_eq!(find("hello"), 1);
+        fs::remove_dir_all(dir).ok();
     }
 
     #[test]
