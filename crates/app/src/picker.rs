@@ -340,6 +340,8 @@ impl Render for EmotePicker {
             "No emote here has that name"
         };
         div()
+            .relative()
+            .child(ui::above(10., false))
             .occlude()
             .key_context("EmotePicker")
             .capture_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(PickerEvent::Close)))

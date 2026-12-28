@@ -1,5 +1,6 @@
-//! The app's side of the player. On macOS it is docked in the main window (see
-//! `stage.rs`); elsewhere it is a window and process of its own.
+//! The app's side of the player. It is docked in the main window (see `stage.rs`),
+//! or a window and process of its own: always on Linux, and on Windows if the user
+//! wants that.
 
 use crate::stage::OpenPage;
 use crate::{
@@ -52,11 +53,14 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(saved: PathBuf) -> Self {
-        // Only macOS lets GPUI show a web view among its own drawing.
-        let docked = cfg!(target_os = "macos");
-        // Each kind has its own web profile, so also its own sign-in.
-        let saved = if docked { saved.with_file_name("docked.json") } else { saved };
+    /// `inside` is whether the user wants it in the main window on Windows.
+    pub fn new(saved: PathBuf, inside: bool) -> Self {
+        // Only macOS lets GPUI show a web view among its own drawing. On Windows
+        // it lies on top, see `inside.rs`.
+        let docked = cfg!(target_os = "macos") || cfg!(windows) && inside;
+        // Each kind has its own web profile on macOS, so also its own sign-in.
+        let mac = cfg!(target_os = "macos");
+        let saved = if mac { saved.with_file_name("docked.json") } else { saved };
         Self {
             docked,
             dock: None,
@@ -118,6 +122,14 @@ impl Hub {
             return self.player_closed(cx);
         }
         self.to_player(ToPlayer::Watch { channel: channel.into() }, cx);
+    }
+
+    /// Whether the next stream is in the main window, on Windows.
+    #[cfg(windows)]
+    pub fn put_player_inside(&mut self, inside: bool, cx: &mut Context<Self>) {
+        self.player_closed(cx);
+        self.player.docked = inside;
+        self.change(cx, |s| s.player.inside = inside);
     }
 
     /// The user went to another chat.

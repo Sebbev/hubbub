@@ -1650,10 +1650,12 @@ impl Workspace {
                 div()
                     .id("dialog")
                     .debug_selector(|| "dialog".into())
+                    .relative()
                     .max_h_full()
                     .max_w_full()
                     .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(content),
+                    .child(content)
+                    .child(ui::above(12., true)),
             );
         // Above a user popup that was dragged somewhere.
         Some(deferred(dialog).with_priority(1).into_any_element())
@@ -1694,6 +1696,8 @@ impl Render for Workspace {
             };
             let pill = div()
                 .debug_selector(|| "leaving".into())
+                .relative()
+                .child(ui::above(8., false))
                 .px(px(14.))
                 .py(px(8.))
                 .rounded(px(8.))

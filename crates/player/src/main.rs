@@ -3,9 +3,6 @@
 //! can't take the chats down with it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(windows)]
-mod shortcuts;
-
 use anyhow::{Context, Result};
 use muda::{
     CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu, accelerator::Accelerator,
@@ -171,7 +168,7 @@ impl Player {
         #[cfg(windows)]
         {
             use tao::platform::windows::WindowExtWindows;
-            shortcuts::pass_on(&view, window.hwnd() as _, menu.haccel())?;
+            player::shortcuts::pass_on(&view, window.hwnd() as _, menu.haccel())?;
         }
         Ok(Self {
             session: Session::new(Box::new(WebPage::new(view.clone(), tell)), path),

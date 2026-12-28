@@ -1350,6 +1350,8 @@ impl ChatPane {
         ];
         let reload = self.login.clone();
         div()
+            .relative()
+            .child(ui::above(10., false))
             .occlude()
             .w(px(330.))
             .p(px(12.))
@@ -1575,6 +1577,8 @@ impl ChatPane {
                 }))
         });
         let menu = div()
+            .relative()
+            .child(ui::above(8., false))
             .occlude()
             .min_w(px(190.))
             .p(px(4.))
@@ -1900,6 +1904,8 @@ impl ChatPane {
             layers.push(self.context_menu(*at, row, cx));
         } else if let Some((label, at)) = &self.hover {
             let tip = div()
+                .relative()
+                .child(ui::above(6., false))
                 .px(px(8.))
                 .py(px(4.))
                 .max_w(px(420.))

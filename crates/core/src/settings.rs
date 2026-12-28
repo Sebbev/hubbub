@@ -205,11 +205,13 @@ pub struct Player {
     pub chat_width: f32,
     /// The chats are to the left of the stream.
     pub chat_left: bool,
+    /// Windows: in the main window instead of one of its own.
+    pub inside: bool,
 }
 
 impl Default for Player {
     fn default() -> Self {
-        Self { follow: false, approve_here: true, chat_width: 340., chat_left: false }
+        Self { follow: false, approve_here: true, chat_width: 340., chat_left: false, inside: true }
     }
 }
 

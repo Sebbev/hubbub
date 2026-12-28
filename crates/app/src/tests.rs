@@ -930,6 +930,36 @@ fn the_title_bar_has_its_pictures() {
     }
 }
 
+/// Windows shows the web view above everything, so it has to know what to leave free.
+#[cfg(windows)]
+#[gpui::test]
+fn what_is_above_the_stream_is_left_free(cx: &mut TestAppContext) {
+    let mut app = start("above", &[&["ann"]], cx);
+    let page = FakePage::install(&mut app);
+    let (picture, mut place) = crate::inside::Picture::fake();
+    app.hub.update(app.cx, |hub, _| {
+        hub.player.open_page =
+            Rc::new(move |_, _, _, _| Ok((Box::new(page.clone()), Some(picture.clone()))));
+    });
+    app.resize(1200., 800.);
+    app.keys("main-shift-p");
+    let alone = place().unwrap();
+    assert!(alone.above.is_empty() && !alone.blocked);
+
+    app.keys("main-,");
+    let dialog = app.at("dialog").unwrap();
+    let now = place().unwrap();
+    assert_eq!(now.area, alone.area);
+    assert!(now.blocked, "clicks beside a dialog close it");
+    let [above] = now.above[..] else { panic!("one dialog is open") };
+    let scale = app.cx.update(|window, _| window.scale_factor());
+    assert_eq!(above.width, (f32::from(dialog.size.width) * scale).round() as i32);
+
+    app.keys("escape");
+    app.draw();
+    assert_eq!(place().unwrap(), alone);
+}
+
 #[gpui::test]
 fn the_stream_sits_beside_the_chats(cx: &mut TestAppContext) {
     let mut app = start("docked", &[&["ann"], &["bob"]], cx);

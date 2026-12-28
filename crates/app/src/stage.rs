@@ -8,10 +8,12 @@ use crate::{
 };
 use anyhow::Result;
 use gpui::{
-    App, Context, EventEmitter, Focusable, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, NativeView, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Task, Window, div, prelude::FluentBuilder, px,
+    App, Context, EventEmitter, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
+    prelude::FluentBuilder, px,
 };
+#[cfg(not(windows))]
+use gpui::{Focusable, NativeView};
 use player_link::{
     FromPlayer,
     session::{Browser, Host, Page, Session},
@@ -19,12 +21,17 @@ use player_link::{
 use std::{cell::Cell, path::Path, time::Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-pub type OpenPage = dyn Fn(
-    &Path,
-    UnboundedSender<Page>,
-    &mut Window,
-    &mut App,
-) -> Result<(Box<dyn Browser>, Option<NativeView>)>;
+/// What the page is shown with.
+#[cfg(windows)]
+pub type Picture = crate::inside::Picture;
+#[cfg(not(windows))]
+pub type Picture = NativeView;
+
+pub type Opened = (Box<dyn Browser>, Option<Picture>);
+pub type OpenPage = dyn Fn(&Path, UnboundedSender<Page>, &mut Window, &mut App) -> Result<Opened>;
+
+#[cfg(windows)]
+pub use crate::inside::open as open_page;
 
 #[cfg(target_os = "macos")]
 pub fn open_page(
@@ -32,7 +39,7 @@ pub fn open_page(
     pages: UnboundedSender<Page>,
     window: &mut Window,
     cx: &mut App,
-) -> Result<(Box<dyn Browser>, Option<NativeView>)> {
+) -> Result<Opened> {
     let tell = move |page| {
         pages.send(page).ok();
     };
@@ -44,13 +51,13 @@ pub fn open_page(
     Ok((Box::new(page), Some(native)))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn open_page(
     _: &Path,
     _: UnboundedSender<Page>,
     _: &mut Window,
     _: &mut App,
-) -> Result<(Box<dyn Browser>, Option<NativeView>)> {
+) -> Result<Opened> {
     anyhow::bail!("The player can't be shown in this window")
 }
 
@@ -89,7 +96,7 @@ impl Host for Shown {
 
 pub struct Stage {
     /// Goes before the page it shows, which is inside the session.
-    native: Option<NativeView>,
+    native: Option<Picture>,
     session: Session,
     shown: Shown,
     /// Whether it is beside the chats now, and not above them.
@@ -103,7 +110,7 @@ impl EventEmitter<StageEvent> for Stage {}
 impl Stage {
     pub fn new(
         dock: Dock,
-        page: (Box<dyn Browser>, Option<NativeView>),
+        page: Opened,
         mut pages: UnboundedReceiver<Page>,
         path: &Path,
         cx: &mut Context<Self>,
@@ -149,6 +156,10 @@ impl Stage {
         if std::mem::take(&mut self.shown.front) {
             cx.emit(StageEvent::Front);
         }
+        #[cfg(windows)]
+        if let Some(picture) = &self.native {
+            picture.show(self.shown.visible);
+        }
         self.wait(cx);
         cx.notify();
     }
@@ -174,9 +185,14 @@ impl Stage {
     }
 
     pub fn focus_page(&self, window: &mut Window, cx: &mut App) {
-        if let Some(native) = &self.native {
-            native.focus_handle(cx).focus(window, cx);
+        let Some(native) = &self.native else { return };
+        #[cfg(windows)]
+        {
+            _ = (window, cx);
+            native.focus();
         }
+        #[cfg(not(windows))]
+        native.focus_handle(cx).focus(window, cx);
     }
 
     fn switch_sides(&mut self, cx: &mut Context<Self>) {
@@ -245,6 +261,10 @@ impl Render for Stage {
                     bar.child(ui::icon_button("leave", "x", "Close the stream", &p).on_click(leave))
                 }
             });
+        #[cfg(windows)]
+        let picture = self.native.as_ref().map(Picture::draw);
+        #[cfg(not(windows))]
+        let picture = self.native.clone();
         div()
             .debug_selector(|| "stage".into())
             .size_full()
@@ -252,6 +272,6 @@ impl Render for Stage {
             .flex_col()
             .overflow_hidden()
             .child(bar)
-            .child(div().flex_1().min_h(px(0.)).bg(gpui::black()).children(self.native.clone()))
+            .child(div().flex_1().min_h(px(0.)).bg(gpui::black()).children(picture))
     }
 }

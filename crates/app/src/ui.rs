@@ -2,7 +2,7 @@
 
 use crate::{hub::Hub, theme::Palette};
 use gpui::{
-    AnyElement, App, AppContext, AssetSource, Context, Div, ElementId, Entity, EntityId,
+    AnyElement, AnyView, App, AppContext, AssetSource, Context, Div, ElementId, Entity, EntityId,
     FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Svg, Window, WindowId, div,
     prelude::FluentBuilder, px, svg,
@@ -17,6 +17,33 @@ pub fn icon(name: &str, color: Hsla) -> Svg {
     let path = format!("icons/{name}.svg");
     debug_assert!(crate::Assets.load(&path).is_ok_and(|i| i.is_some()), "{path} isn't built in");
     svg().path(path).size(px(15.)).flex_none().text_color(color)
+}
+
+/// Goes into everything that can be in front of the stream, since Windows
+/// needs to know. Needs a parent that is `relative`. `blocks` is for dialogs,
+/// which have to be closed first.
+pub fn above(round: f32, blocks: bool) -> impl IntoElement {
+    #[cfg(windows)]
+    return crate::inside::above(px(round), blocks);
+    #[cfg(not(windows))]
+    {
+        _ = (round, blocks);
+        gpui::Empty
+    }
+}
+
+/// What a button does, shown at the mouse.
+struct Tip(AnyView);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().relative().child(self.0.clone()).child(above(6., false))
+    }
+}
+
+pub fn tip(text: SharedString, window: &mut Window, cx: &mut App) -> AnyView {
+    let tip = Tooltip::new(text).build(window, cx);
+    cx.new(|_| Tip(tip)).into()
 }
 
 pub fn icon_button(
@@ -36,7 +63,7 @@ pub fn icon_button(
         .rounded(px(6.))
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .tooltip(move |window, cx| tip(tooltip.clone(), window, cx))
         .child(icon(name, p.dim))
 }
 
@@ -205,6 +232,8 @@ impl Render for Dragged {
         // Drawn from the corner of what was picked up, which can be far from the mouse.
         div().pl(self.held.x + px(10.)).pt(self.held.y + px(10.)).child(
             div()
+                .relative()
+                .child(above(6., false))
                 .px(px(12.))
                 .py(px(5.))
                 .rounded(px(6.))

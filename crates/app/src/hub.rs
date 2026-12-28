@@ -305,6 +305,7 @@ impl Hub {
         let notes = Notes::load(&paths.notes)
             .inspect_err(|error| problems.push(format!("{error:#}. They are left as they are.")))
             .ok();
+        let inside = settings.player.inside;
         let hub = cx.new(|cx| {
             let mut hub = Self {
                 images: Rc::new(
@@ -314,7 +315,7 @@ impl Hub {
                 saved_at: modified(&paths),
                 palette: pick(&themes, &settings.appearance),
                 settings,
-                player: Player::new(paths.player.clone()),
+                player: Player::new(paths.player.clone(), inside),
                 paths,
                 notes,
                 send,

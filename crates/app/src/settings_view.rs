@@ -387,6 +387,22 @@ impl SettingsView {
                 self.toggle("follow", options.follow, |s, on| s.player.follow = on),
                 &p,
             ))
+            .children(self.inside(options.inside, &p))
+    }
+
+    #[cfg(windows)]
+    fn inside(&self, on: bool, p: &crate::theme::Palette) -> Option<AnyElement> {
+        let hub = self.hub.clone();
+        let switch = Switch::new("inside").small().checked(on).on_click(move |on, _, cx| {
+            hub.update(cx, |hub, cx| hub.put_player_inside(*on, cx));
+        });
+        let hint = "Beside the chats. Off gives it a window of its own, for another screen.";
+        Some(ui::setting("Show the stream in the main window", hint, switch, p).into_any_element())
+    }
+
+    #[cfg(not(windows))]
+    fn inside(&self, _: bool, _: &crate::theme::Palette) -> Option<AnyElement> {
+        None
     }
 
     fn appearance(&self, cx: &mut Context<Self>) -> AnyElement {

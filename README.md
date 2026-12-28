@@ -25,7 +25,7 @@ It is an early version. Windows may warn that the publisher is unknown: choose "
 
 - `crates/core`: connections, emotes, badges, logs, sign-in and moderation. No UI, so mobile can use it later.
 - `crates/app`: the desktop app.
-- `crates/player`: Twitch's web player with its own saved sign-in. On macOS the app shows it beside the chats; elsewhere it is a window and process of its own.
+- `crates/player`: Twitch's web player with its own saved sign-in. The app shows it beside the chats; on Windows it can also be a window and process of its own.
 - `crates/player_link`: how the player behaves in either place, and the messages between it and the app.
 - `crates/stress`: a frame-rate test with thousands of messages.
 - `site`: the website.

@@ -4,6 +4,11 @@
 //! only. The user signs in on Twitch's page; nothing here reads the password or
 //! the sign-in itself, only whether there is one.
 
+#[cfg(windows)]
+pub mod inside;
+#[cfg(windows)]
+pub mod shortcuts;
+
 use player_link::session::{Browser, Page};
 use std::{path::Path, rc::Rc};
 use wry::{

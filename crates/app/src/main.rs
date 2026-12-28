@@ -7,6 +7,8 @@ mod effects;
 mod hub;
 mod images;
 #[cfg(windows)]
+mod inside;
+#[cfg(windows)]
 mod instance;
 mod keys;
 mod live;

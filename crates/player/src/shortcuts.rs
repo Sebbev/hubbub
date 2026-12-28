@@ -14,7 +14,7 @@ use wry::{WebView, WebViewExtWindows};
 
 /// The Edit menu works by pressing these keys for the user, so passing them on
 /// would go round forever. The page handles them well by itself.
-fn edits(key: u32) -> bool {
+pub(crate) fn edits(key: u32) -> bool {
     u8::try_from(key).is_ok_and(|key| b"ACVXYZ".contains(&key))
 }
 

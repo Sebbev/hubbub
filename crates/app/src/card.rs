@@ -28,7 +28,6 @@ use gpui::{
 use gpui_component::{
     Sizable,
     input::{Escape, Input, InputEvent, InputState},
-    tooltip::Tooltip,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -786,7 +785,7 @@ impl UserCard {
                 .id(("card-badge", ix))
                 .flex_none()
                 .size(px(18.))
-                .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                .tooltip(move |window, cx| ui::tip(title.clone().into(), window, cx))
                 .child(
                     gpui::canvas(
                         |_, _, _| (),
@@ -989,6 +988,7 @@ impl Render for UserCard {
         div()
             .relative()
             .occlude()
+            .when(!alone, |d| d.child(ui::above(10., false)))
             .flex()
             .flex_col()
             .gap(px(12.))
