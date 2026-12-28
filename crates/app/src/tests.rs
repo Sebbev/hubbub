@@ -955,8 +955,34 @@ fn the_stream_sits_beside_the_chats(cx: &mut TestAppContext) {
     app.drag(divider, point(px(20.), px(400.)));
     assert_eq!(app.at("chats").unwrap().size.width, px(800.), "the stream keeps its 400");
 
+    // The chats can be on the other side too, where the line works the other way.
+    let click = |app: &mut App, what: &'static str| {
+        let at = app.at(what).unwrap().center();
+        app.cx.simulate_click(at, Modifiers::default());
+    };
+    assert_eq!(app.at("stage").unwrap().left(), px(0.));
+    click(&mut app, "switch-sides");
+    app.write("?");
+    assert_eq!(app.typed(), "hi?", "after the button");
+    assert_eq!(app.at("chats").unwrap().left(), px(0.));
+    assert_eq!(app.at("chats").unwrap().size.width, px(800.), "as wide as before");
+    assert_eq!(app.at("stage").unwrap().right(), px(1200.));
+    let divider = app.at("divider").unwrap().center();
+    app.drag(divider, point(px(450.), px(400.)));
+    assert_eq!(app.at("chats").unwrap().size.width, px(450.));
+    app.write("!");
+    assert_eq!(app.typed(), "hi?!", "the keyboard stays with the chat");
+    app.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    app.cx.run_until_parked();
+    let saved = Settings::load(&Paths::under(&app.home).settings).unwrap();
+    assert!(saved.player.chat_left);
+    click(&mut app, "switch-sides");
+    assert_eq!(app.at("stage").unwrap().left(), px(0.));
+    click(&mut app, "switch-sides");
+
     // Above the chats when there is no room beside them.
     app.resize(500., 800.);
+    assert!(app.at("switch-sides").is_none(), "nothing to switch");
     assert!(app.at("divider").is_none());
     assert!(app.at("stage").unwrap().size.height >= px(300.));
     app.resize(1200., 800.);

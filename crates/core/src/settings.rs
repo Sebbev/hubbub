@@ -203,11 +203,13 @@ pub struct Player {
     pub approve_here: bool,
     /// How much room the chats keep beside the stream, in points.
     pub chat_width: f32,
+    /// The chats are to the left of the stream.
+    pub chat_left: bool,
 }
 
 impl Default for Player {
     fn default() -> Self {
-        Self { follow: false, approve_here: true, chat_width: 340. }
+        Self { follow: false, approve_here: true, chat_width: 340., chat_left: false }
     }
 }
 

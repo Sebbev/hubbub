@@ -8,15 +8,15 @@ use crate::{
 };
 use anyhow::Result;
 use gpui::{
-    App, Context, EventEmitter, Focusable, FontWeight, InteractiveElement, IntoElement, NativeView,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
-    prelude::FluentBuilder, px,
+    App, Context, EventEmitter, Focusable, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, NativeView, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
 use player_link::{
     FromPlayer,
     session::{Browser, Host, Page, Session},
 };
-use std::{path::Path, time::Instant};
+use std::{cell::Cell, path::Path, time::Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 pub type OpenPage = dyn Fn(
@@ -92,6 +92,8 @@ pub struct Stage {
     native: Option<NativeView>,
     session: Session,
     shown: Shown,
+    /// Whether it is beside the chats now, and not above them.
+    pub beside: Cell<bool>,
     clock: Task<()>,
     _listening: [Task<()>; 2],
 }
@@ -133,6 +135,7 @@ impl Stage {
             native,
             session: Session::new(browser, path.to_owned()),
             shown: Shown { title: "".into(), visible: false, front: false, says },
+            beside: Cell::default(),
             clock: Task::ready(()),
             _listening: [commands, pages],
         }
@@ -176,6 +179,12 @@ impl Stage {
         }
     }
 
+    fn switch_sides(&mut self, cx: &mut Context<Self>) {
+        Hub::global(cx).update(cx, |hub, cx| {
+            hub.change(cx, |s| s.player.chat_left = !s.player.chat_left);
+        });
+    }
+
     /// From a sign-in page back to the stream; otherwise it all goes away.
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         if self.is_signing_in() && self.session.flow.channel.is_some() {
@@ -190,6 +199,10 @@ impl Render for Stage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = ui::palette(cx);
         let signing_in = self.is_signing_in();
+        let to = match Hub::global(cx).read(cx).settings.player.chat_left {
+            true => "Move the chat to the right",
+            false => "Move the chat to the left",
+        };
         let bar = div()
             .flex()
             .flex_none()
@@ -209,6 +222,15 @@ impl Render for Stage {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.shown.title.clone()),
             )
+            .when(self.beside.get() && !signing_in, |bar| {
+                bar.child(
+                    ui::icon_button("switch-sides", "arrow-left-right", to, &p)
+                        .debug_selector(|| "switch-sides".into())
+                        // The keyboard stays with the chat.
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(|this, _, _, cx| this.switch_sides(cx))),
+                )
+            })
             .child(
                 ui::icon_button("reload-page", "rotate-cw", "Reload", &p)
                     .on_click(cx.listener(|this, _, _, _| this.session.reload())),

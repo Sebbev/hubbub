@@ -1434,7 +1434,9 @@ impl Workspace {
         let room = view.width - side;
         let columns = self.tab().map_or(1, |t| t.columns.len());
         let least = MIN_CHAT.0.max(MIN_COLUMN * columns as f32);
-        if room < MIN_STREAM.0 + least {
+        let beside = room >= MIN_STREAM.0 + least;
+        stage.read(cx).beside.set(beside);
+        if !beside {
             // The bar above the video adds 34, the title bar 40.
             let height = (room * 9. / 16. + px(34.))
                 .min(view.height - px(40.) - MIN_CHAT.1)
@@ -1450,11 +1452,14 @@ impl Workspace {
         let widest = room - MIN_STREAM.0;
         let width = self.chat_width.min(widest).max(least);
         let accent = p.accent;
+        let left = self.hub.read(cx).settings.player.chat_left;
         div()
             .size_full()
             .flex()
+            .when(left, |d| d.flex_row_reverse())
             .on_drag_move(cx.listener(move |this, drag: &DragMoveEvent<DraggedDivider>, _, cx| {
-                let to = drag.bounds.right() - drag.event.position.x;
+                let at = drag.event.position.x;
+                let to = if left { at - drag.bounds.left() } else { drag.bounds.right() - at };
                 this.drag_divider(to.min(widest).max(least), cx);
             }))
             .child(div().flex_1().min_w(px(0.)).h_full().child(stage.clone()))
@@ -1468,6 +1473,8 @@ impl Workspace {
                     .bg(p.border)
                     .cursor_col_resize()
                     .hover(move |s| s.bg(accent))
+                    // The keyboard stays with the chat.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_drag(DraggedDivider, |_, _, _, cx| cx.new(|_| DraggedDivider)),
             )
             .child(
