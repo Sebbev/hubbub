@@ -37,6 +37,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 if [[ -n "${HUBBUB_SIGN:-}" ]]; then
+  # The linker's notes for debuggers name files on this Mac. The names of functions
+  # stay, so reports about crashes can still be read.
+  strip -S "$APP/Contents/MacOS/hubbub"
   # Apple only approves apps with the hardened runtime and a timestamp.
   codesign --force --options runtime --timestamp --sign "$HUBBUB_SIGN" "$APP"
 else

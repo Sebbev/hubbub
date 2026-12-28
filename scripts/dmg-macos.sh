@@ -27,6 +27,17 @@ export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=home$SEP--remap-path-p
 ./scripts/bundle-macos.sh
 codesign --verify --strict target/Hubbub.app
 
+# The app should not say what the folders or the user on this Mac are called. The name
+# only counts as a whole word, since longer ones, such as in an address, can contain it.
+# grep says 1 when it finds nothing.
+FOLDER=$(LC_ALL=C grep -rlaiF -- "$HOME" target/Hubbub.app || [[ $? == 1 ]])
+NAME=$(LC_ALL=C grep -rlaiwF -- "$(id -un)" target/Hubbub.app || [[ $? == 1 ]])
+if [[ -n "$FOLDER$NAME" ]]; then
+  echo "The home folder or user name of this Mac is in the app:" >&2
+  printf '%s\n' "$FOLDER" "$NAME" | sort -u >&2
+  exit 1
+fi
+
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" target/Hubbub.app/Contents/Info.plist)
 DMG="target/Hubbub-$VERSION.dmg"
 STAGE=$(mktemp -d)
