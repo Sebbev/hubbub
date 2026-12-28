@@ -930,6 +930,19 @@ fn the_title_bar_has_its_pictures() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_tabs_use_the_room_of_the_hidden_window_buttons(cx: &mut TestAppContext) {
+    let mut app = start("full-screen", &[&["ann"]], cx);
+    let mut switch = |width, height| {
+        app.cx.update(|window, _| window.toggle_fullscreen());
+        app.resize(width, height);
+        f32::from(app.at("tab-0").unwrap().left())
+    };
+    assert_eq!(switch(1440., 900.), 12.);
+    assert!(switch(1100., 760.) >= 80., "the window buttons are back");
+}
+
 /// Windows shows the web view above everything, so it has to know what to leave free.
 #[cfg(windows)]
 #[gpui::test]

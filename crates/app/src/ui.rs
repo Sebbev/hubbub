@@ -7,7 +7,7 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, Svg, Window, WindowId, div,
     prelude::FluentBuilder, px, svg,
 };
-use gpui_component::tooltip::Tooltip;
+use gpui_component::{TitleBar, tooltip::Tooltip};
 
 pub fn palette(cx: &App) -> Palette {
     Hub::global(cx).read(cx).palette.clone()
@@ -17,6 +17,13 @@ pub fn icon(name: &str, color: Hsla) -> Svg {
     let path = format!("icons/{name}.svg");
     debug_assert!(crate::Assets.load(&path).is_ok_and(|i| i.is_some()), "{path} isn't built in");
     svg().path(path).size(px(15.)).flex_none().text_color(color)
+}
+
+/// The top of a window. In full screen, macOS hides the buttons that `TitleBar`
+/// always leaves room for.
+pub fn title_bar(window: &Window) -> TitleBar {
+    let no_buttons = cfg!(target_os = "macos") && window.is_fullscreen();
+    TitleBar::new().when(no_buttons, |bar| bar.pl(px(12.)))
 }
 
 /// Goes into everything that can be in front of the stream, since Windows

@@ -134,7 +134,7 @@ impl CardWindow {
 }
 
 impl Render for CardWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = ui::palette(cx);
         let card = self.card.read(cx);
         let title = format!("{} in {}", card.user.name, card.channel().read(cx).login);
@@ -164,7 +164,7 @@ impl Render for CardWindow {
             .on_action(|_: &CloseChat, window, _| window.remove_window())
             .on_action(|_: &ShowSettings, _, cx| show_settings(cx))
             .child(
-                TitleBar::new()
+                ui::title_bar(window)
                     .h(CARD_BAR)
                     .child(div().text_size(px(12.5)).text_color(p.dim).truncate().child(title)),
             )

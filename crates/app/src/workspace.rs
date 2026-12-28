@@ -29,7 +29,6 @@ use gpui::{
     Subscription, Task, Window, deferred, div, prelude::FluentBuilder, px, size,
 };
 use gpui_component::{
-    TitleBar,
     input::{Input, InputEvent, InputState},
     resizable::{h_resizable, resizable_panel, v_resizable},
 };
@@ -1059,7 +1058,7 @@ impl Workspace {
 
     // Drawing
 
-    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = ui::palette(cx);
         let hub = self.hub.read(cx);
         let mut tabs = Vec::new();
@@ -1257,7 +1256,7 @@ impl Workspace {
             );
         // Out of the flow, or the bar would grow to fit every tab and push the
         // buttons out of the window.
-        TitleBar::new().h(TABS).child(
+        ui::title_bar(window).h(TABS).child(
             div().relative().size_full().child(
                 div()
                     .absolute()
@@ -1825,7 +1824,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &UndoModeration, _, cx| {
                 this.hub.update(cx, |hub, cx| hub.undo_last(cx));
             }))
-            .child(self.title_bar(cx))
+            .child(self.title_bar(window, cx))
             .children(banner)
             .child(
                 div()
