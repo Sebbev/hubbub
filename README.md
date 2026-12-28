@@ -7,8 +7,8 @@ A native chat app for Twitch, for viewers, moderators and streamers. Written in 
 
 ![Two chats side by side, with one message picked and the keys that act on it](site/src/lib/assets/target.png)
 
-- **Chat:** tabs and split views, with emotes from Twitch, BetterTTV, FrankerFaceZ and 7TV.
-  An emote picker, mentions, search, saved logs, your own commands, and a list of who is live.
+- **Chat:** tabs, split views and windows you drag into place, with emotes from Twitch, BetterTTV, FrankerFaceZ and 7TV.
+  An emote picker, mentions you can answer from one place, search, saved logs, your own commands, and a list of who is live.
 - **Moderate:** pick a message and time out, ban, remove or undo with single keys. AutoMod holds
   and unban requests from all your channels are in one queue. Write private notes about people,
   saved on your own computer.
