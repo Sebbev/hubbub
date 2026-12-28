@@ -1,9 +1,8 @@
 name: Test
 
+# For changes that other people suggest, and by hand. Everything is tested on both
+# Windows and macOS before a release, so not every push has to wait for this.
 on:
-  push:
-    branches: [main]
-    paths-ignore: ["site/**", "**.md"]
   pull_request:
     paths-ignore: ["site/**", "**.md"]
   workflow_dispatch:
