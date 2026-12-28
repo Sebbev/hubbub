@@ -1990,6 +1990,9 @@ fn chats_dragged_out_get_their_own_windows(cx: &mut TestAppContext) {
     let out = |app: &App| -> BTreeSet<String> {
         app.hub.read_with(app.cx, |hub, _| hub.popouts.keys().cloned().collect())
     };
+    let ghost = |app: &App| {
+        app.hub.read_with(app.cx, |hub, _| hub.ghost.as_ref().map(|g| g.title.to_string()))
+    };
     let (left, none) = (MouseButton::Left, Modifiers::default());
 
     // Outside and back in again: nothing happens.
@@ -1997,9 +2000,10 @@ fn chats_dragged_out_get_their_own_windows(cx: &mut TestAppContext) {
     app.cx.simulate_mouse_down(name, left, none);
     app.cx.simulate_mouse_move(point(px(700.), px(400.)), left, none);
     app.cx.simulate_mouse_move(point(px(1300.), px(400.)), left, none);
-    assert!(app.at("leaving").is_some() && app.at("landing").is_none());
+    assert_eq!(ghost(&app).as_deref(), Some("bob"));
+    assert!(app.at("landing").is_none());
     app.cx.simulate_mouse_move(name, left, none);
-    assert!(app.at("leaving").is_none());
+    assert_eq!(ghost(&app), None);
     app.cx.simulate_mouse_up(name, left, none);
     app.cx.run_until_parked();
     assert!(out(&app).is_empty());
@@ -2008,10 +2012,17 @@ fn chats_dragged_out_get_their_own_windows(cx: &mut TestAppContext) {
     app.drag(name, point(px(1300.), px(400.)));
     assert_eq!(out(&app), set(&["bob"]));
     assert_eq!(app.tabs()[0], [["ann"]]);
-    assert!(app.at("leaving").is_none());
+    assert_eq!(ghost(&app), None);
 
     // A tab takes all its chats along.
     let tab = app.at("tab-1").unwrap().center();
+    app.cx.simulate_mouse_down(tab, left, none);
+    app.cx.simulate_mouse_move(point(px(700.), px(400.)), left, none);
+    app.cx.simulate_mouse_move(point(px(300.), px(-80.)), left, none);
+    app.cx.run_until_parked();
+    assert_eq!(ghost(&app).as_deref(), Some("cid + dee"));
+    app.cx.simulate_mouse_move(tab, left, none);
+    app.cx.simulate_mouse_up(tab, left, none);
     app.drag(tab, point(px(300.), px(-80.)));
     assert_eq!(out(&app), set(&["bob", "cid", "dee"]));
     assert_eq!(app.tabs(), [[["ann"]], [["eve"]]]);
@@ -2039,23 +2050,44 @@ fn chats_dragged_out_get_their_own_windows(cx: &mut TestAppContext) {
 
     // Or by dragging it there, below the chat it is dropped on.
     let origin = |cx: &mut gpui::VisualTestContext| cx.update(|window, _| window.bounds().origin);
-    let main = origin(app.cx);
+    let main_at = origin(app.cx);
     let mut own = gpui::VisualTestContext::from_window(window(&app, "cid"), app.cx);
     own.run_until_parked();
     let name = own.debug_bounds("grab-cid").unwrap().center();
     // Far enough down in the main window to be below the smaller one.
-    let to = main + point(px(1100.), px(740.)) - origin(&mut own);
+    let to = main_at + point(px(1100.), px(740.)) - origin(&mut own);
     own.simulate_mouse_down(name, left, none);
     own.simulate_mouse_move(name + point(px(20.), px(0.)), left, none);
     own.simulate_mouse_move(to, left, none);
     own.run_until_parked();
-    assert!(app.at("landing").is_some(), "{main:?} {to:?}");
+    assert!(app.at("landing").is_some(), "{main_at:?} {to:?}");
     own.simulate_mouse_up(to, left, none);
     own.run_until_parked();
     assert_eq!(out(&app), set(&["dee"]));
     assert_eq!(app.tabs(), [vec![vec!["ann"]], vec![vec!["eve"]], vec![vec!["bob", "cid"]]]);
     assert!(app.at("landing").is_none());
     assert!(app.joined().iter().all(|j| *j == joined), "never disconnects");
+
+    // Over the tabs it goes in between those.
+    app.keys("main-1");
+    let button = app.at("grab-ann").unwrap().center();
+    app.drag(button, point(px(1300.), px(400.)));
+    assert_eq!(out(&app), set(&["ann", "dee"]));
+    assert_eq!(app.tabs(), [vec![vec!["eve"]], vec![vec!["bob", "cid"]]]);
+    let second = app.at("tab-1").unwrap();
+    let mut own = gpui::VisualTestContext::from_window(window(&app, "ann"), app.cx);
+    own.run_until_parked();
+    let name = own.debug_bounds("grab-ann").unwrap().center();
+    let to = main_at + point(second.left() + px(3.), px(20.)) - origin(&mut own);
+    own.simulate_mouse_down(name, left, none);
+    own.simulate_mouse_move(name + point(px(20.), px(0.)), left, none);
+    own.simulate_mouse_move(to, left, none);
+    own.run_until_parked();
+    assert!(app.at("spot").is_some_and(|spot| spot.right() < app.at("tab-1").unwrap().left()));
+    own.simulate_mouse_up(to, left, none);
+    own.run_until_parked();
+    assert_eq!(app.tabs(), [vec![vec!["eve"]], vec![vec!["ann"]], vec![vec!["bob", "cid"]]]);
+    assert!(app.at("spot").is_none());
 
     // With the main window closed, it opens again with the chat in it.
     app.hub.update(app.cx, |hub, _| hub.main_window = None);

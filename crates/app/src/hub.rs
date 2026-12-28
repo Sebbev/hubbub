@@ -3,6 +3,7 @@
 
 use crate::{
     card::UserCard,
+    ghost::Ghost,
     images::ImageStore,
     keys,
     my_stream::Own,
@@ -149,9 +150,9 @@ struct Undo {
 pub enum HubEvent {
     /// Bring this chat to the front, e.g. after a notification click.
     Show(String),
-    /// A chat with its own window is dragged to there on the screen, if that is
-    /// over the main window.
-    Incoming(Option<Point<Pixels>>),
+    /// This chat with its own window is dragged to there on the screen, if that
+    /// is over the main window.
+    Incoming(Option<(String, Point<Pixels>)>),
     /// Put it back in the main window, where it was dragged to or in a new tab.
     Dock(String),
     Notice {
@@ -247,6 +248,8 @@ pub struct Hub {
     pub popouts: HashMap<String, AnyWindowHandle>,
     /// User popups with a window of their own.
     pub cards: Vec<(WeakEntity<UserCard>, AnyWindowHandle)>,
+    /// Shown while something is dragged out of its window.
+    pub ghost: Option<Ghost>,
     pub player: Player,
     pub own: Own,
 }
@@ -321,6 +324,7 @@ impl Hub {
                 main_window: None,
                 popouts: HashMap::new(),
                 cards: Vec::new(),
+                ghost: None,
                 own: Own::default(),
             };
             hub.was_streaming = hub.streaming();

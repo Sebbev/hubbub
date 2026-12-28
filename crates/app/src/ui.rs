@@ -4,7 +4,7 @@ use crate::{hub::Hub, theme::Palette};
 use gpui::{
     AnyElement, App, AppContext, AssetSource, Context, Div, ElementId, Entity, EntityId,
     FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Svg, Window, div,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Svg, Window, WindowId, div,
     prelude::FluentBuilder, px, svg,
 };
 use gpui_component::tooltip::Tooltip;
@@ -180,22 +180,28 @@ pub struct Dragged {
     label: SharedString,
     /// Where it was picked up, from its own corner.
     held: Point<Pixels>,
+    /// The window it is dragged from. Others would draw it too.
+    home: Option<WindowId>,
 }
 
 impl Dragged {
     pub fn new(what: What, label: SharedString) -> Self {
-        Self { what, label, held: Point::default() }
+        Self { what, label, held: Point::default(), home: None }
     }
 
     /// For `on_drag`.
-    pub fn show(&self, held: Point<Pixels>, _: &mut Window, cx: &mut App) -> Entity<Self> {
-        cx.new(|_| Self { held, ..self.clone() })
+    pub fn show(&self, held: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let home = Some(window.window_handle().window_id());
+        cx.new(|_| Self { held, home, ..self.clone() })
     }
 }
 
 impl Render for Dragged {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        if self.home != Some(window.window_handle().window_id()) {
+            return div();
+        }
         // Drawn from the corner of what was picked up, which can be far from the mouse.
         div().pl(self.held.x + px(10.)).pt(self.held.y + px(10.)).child(
             div()

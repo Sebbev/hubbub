@@ -1,6 +1,7 @@
 //! Who is this? What Twitch knows about them, what they wrote here, and mod actions.
 
 use crate::{
+    ghost,
     hub::{Channel, Hub, HubEvent, human},
     pane::ChatPane,
     row::{Hit, Row, RowElement, RowEvents, local},
@@ -413,12 +414,18 @@ impl UserCard {
         let Some(grab) = &mut self.grab else { return false };
         if event.pressed_button != Some(MouseButton::Left) {
             self.grab = None;
+            ghost::hide(cx);
             cx.notify();
             return true;
         }
         let (at, far) = (event.position, event.position - grab.start);
         grab.moving |= far.x.abs() > DRAG || far.y.abs() > DRAG;
         grab.outside = !Bounds::new(Point::default(), window.viewport_size()).contains(&at);
+        if grab.moving && grab.outside {
+            ghost::show(&self.user.name, 1, window.bounds().origin + at, cx);
+        } else {
+            ghost::hide(cx);
+        }
         if grab.moving {
             cx.emit(CardEvent::Moved(at - grab.held));
             cx.notify();
@@ -572,6 +579,7 @@ impl UserCard {
                     released
                         .update(cx, |card, cx| {
                             if let Some(grab) = card.grab.take() {
+                                ghost::hide(cx);
                                 if grab.moving && grab.outside {
                                     cx.emit(CardEvent::Leave(event.position - grab.held));
                                 }
@@ -990,7 +998,7 @@ impl Render for UserCard {
                     .inset_0(),
             )
             .children(
-                leaving.then(|| {
+                (leaving && !ghost::FOLLOWS).then(|| {
                     div().text_color(p.accent).child("Let go to give this its own window")
                 }),
             )

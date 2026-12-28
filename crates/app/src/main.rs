@@ -3,12 +3,14 @@
 mod card;
 mod commands;
 mod complete;
+mod ghost;
 mod hub;
 mod images;
 #[cfg(windows)]
 mod instance;
 mod keys;
 mod live;
+mod mouse;
 mod my_stream;
 mod pane;
 mod panels;

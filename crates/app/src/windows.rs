@@ -3,22 +3,24 @@
 
 use crate::{
     card::UserCard,
+    ghost,
     hub::{Hub, HubEvent},
     keys::{CloseChat, SelectMessage, ShowSettings, UndoModeration, WatchStream},
+    mouse,
     pane::{ChatPane, PaneEvent},
     select::DRAG,
     ui,
-    workspace::Workspace,
+    workspace::{TABS, Workspace},
 };
 use chat_core::settings::Tab;
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, DispatchPhase, Entity,
     FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, Styled, Subscription, Window, WindowBounds,
-    WindowOptions, deferred, div, point, px, size,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, Styled, Subscription, Task, Window,
+    WindowBounds, WindowOptions, deferred, div, point, px, size,
 };
 use gpui_component::{Root, TitleBar, input::Copy};
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
 
 fn options(width: f32, height: f32, title: &str, cx: &mut App) -> WindowOptions {
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
@@ -252,6 +254,14 @@ struct Carried {
 struct PopOut {
     pane: Entity<ChatPane>,
     carried: Option<Carried>,
+    /// The window, for the system.
+    raw: Option<isize>,
+    /// Where the window was last.
+    bounds: Bounds<Pixels>,
+    /// Moved by its title bar, until the mouse button is let go.
+    moving: Option<Task<()>>,
+    /// The mouse is over the tabs of the main window meanwhile.
+    over_tabs: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -263,6 +273,13 @@ impl PopOut {
             cx.subscribe_in(&Hub::global(cx), window, move |_, _, event, window, _| {
                 if *event == HubEvent::Show(login.clone()) {
                     window.activate_window();
+                }
+            }),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                this.raw = ghost::raw(window);
+                let old = std::mem::replace(&mut this.bounds, window.bounds());
+                if old.size == this.bounds.size && old != this.bounds && mouse::held() {
+                    this.moved(cx);
                 }
             }),
             cx.subscribe(&pane, |this, pane, event, cx| match event {
@@ -277,10 +294,71 @@ impl PopOut {
                 move |_, cx| Hub::global(cx).update(cx, |hub, _| hub.remove_viewer(id))
             }),
         ];
-        let mut this = Self { pane, carried: None, _subscriptions: subscriptions };
+        let mut this = Self {
+            pane,
+            carried: None,
+            raw: ghost::raw(window),
+            bounds: window.bounds(),
+            moving: None,
+            over_tabs: false,
+            _subscriptions: subscriptions,
+        };
         this.report(window, cx);
         this.pane.update(cx, |pane, cx| pane.focus(window, cx));
         this
+    }
+
+    /// The system moves the window, and tells nothing about the mouse.
+    fn moved(&mut self, cx: &mut Context<Self>) {
+        if self.moving.is_some() {
+            return;
+        }
+        self.moving = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let held = mouse::held();
+                let more = this.update(cx, |this, cx| {
+                    if held {
+                        this.look_for_tabs(cx);
+                    } else if this.over_tabs {
+                        dock(this.pane.read(cx).login.clone(), cx);
+                    }
+                });
+                if !held || more.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(30)).await;
+            }
+            this.update(cx, |this, cx| {
+                if !this.over_tabs {
+                    mouse::veil(this.raw, false);
+                }
+                (this.moving, this.over_tabs) = (None, false);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Over the tabs of the main window, this one turns into one of them.
+    fn look_for_tabs(&mut self, cx: &mut Context<Self>) {
+        let (hub, own) = (Hub::global(cx), self.raw);
+        let main = hub.read(cx).main_window;
+        let spot = main.and_then(|main| {
+            let spot = main.update(cx, |_, window, _| {
+                let at = mouse::over(window, own)?;
+                let bar = Bounds::new(Point::default(), size(window.viewport_size().width, TABS));
+                bar.contains(&at).then(|| window.bounds().origin + at)
+            });
+            spot.ok().flatten()
+        });
+        if spot.is_some() || self.over_tabs {
+            let chat = spot.map(|at| (self.pane.read(cx).login.clone(), at));
+            hub.update(cx, |_, cx| cx.emit(HubEvent::Incoming(chat)));
+        }
+        if self.over_tabs != spot.is_some() {
+            self.over_tabs = spot.is_some();
+            mouse::veil(own, self.over_tabs);
+        }
     }
 
     fn carry(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -296,8 +374,8 @@ impl PopOut {
         let main = main.and_then(|main| main.update(cx, |_, window, _| window.bounds()).ok());
         let over = held && carried.moving && !inside && main.is_some_and(|m| m.contains(&spot));
         if over || carried.over {
-            let at = over.then_some(spot);
-            hub.update(cx, |_, cx| cx.emit(HubEvent::Incoming(at)));
+            let chat = over.then(|| (self.pane.read(cx).login.clone(), spot));
+            hub.update(cx, |_, cx| cx.emit(HubEvent::Incoming(chat)));
         }
         carried.over = over;
         if !held {
