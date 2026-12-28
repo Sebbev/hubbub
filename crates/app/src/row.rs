@@ -25,6 +25,7 @@ use std::{
 };
 
 /// Everything that decides how rows look. A change makes a new one.
+#[derive(Clone)]
 pub struct RowStyle {
     pub revision: u64,
     pub palette: Palette,

@@ -1,8 +1,8 @@
-//! The panels beside the chats: mentions, notes, the mod queue and log search.
+//! The panels beside the chats: notes, the mod queue and log search.
 
 use crate::{
-    hub::{Hub, HubEvent, QueueItem},
-    row::{clock, local},
+    hub::{Hub, QueueItem},
+    row::local,
     ui::{self, Look},
 };
 use chat_core::{
@@ -24,61 +24,6 @@ use std::time::Duration;
 pub struct ShowUser {
     pub channel: String,
     pub user: User,
-}
-
-// Mentions
-
-pub struct MentionsPanel;
-
-impl Render for MentionsPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = ui::palette(cx);
-        let hub = Hub::global(cx);
-        let signed_in = hub.read(cx).account().is_some();
-        let mentions = hub.read(cx).mentions.iter().filter(|m| !m.row.hidden.get());
-        let items: Vec<_> = mentions.cloned().collect();
-        let hover = p.raised;
-        let rows = items.iter().enumerate().map(|(ix, mention)| {
-            let message = mention.row.message.borrow();
-            let channel = mention.channel.clone();
-            div()
-                .id(("mention", ix))
-                .p(px(10.))
-                .rounded(px(8.))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(6.))
-                        .text_size(px(12.))
-                        .text_color(p.dim)
-                        .child(div().text_color(p.accent).child(format!("#{}", mention.channel)))
-                        .child(clock(message.at_ms)),
-                )
-                .child(
-                    div()
-                        .child(div().font_weight(FontWeight::BOLD).child(message.user.name.clone()))
-                        .child(message.text.clone()),
-                )
-                .on_click(move |_, _, cx| {
-                    let show = HubEvent::Show(channel.clone());
-                    Hub::global(cx).update(cx, |_, cx| cx.emit(show));
-                })
-        });
-        let hint = if signed_in {
-            "When someone writes your name or one of your keywords, it shows up here."
-        } else {
-            "Sign in to catch your name, or add keywords in Settings."
-        };
-        div()
-            .id("mentions")
-            .size_full()
-            .overflow_y_scroll()
-            .p(px(6.))
-            .children(rows)
-            .when(items.is_empty(), |d| d.child(ui::empty("No mentions yet", hint, &p)))
-    }
 }
 
 // Notes

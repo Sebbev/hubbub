@@ -9,6 +9,7 @@ mod images;
 mod instance;
 mod keys;
 mod live;
+mod mentions;
 mod mouse;
 mod my_stream;
 mod pane;
@@ -38,7 +39,7 @@ use chat_core::{
     settings::Paths,
 };
 use gpui::{App, AssetSource, Menu, MenuItem, QuitMode, SharedString};
-use hub::{Hub, HubEvent};
+use hub::Hub;
 use std::{borrow::Cow, rc::Rc, sync::Arc, time::Duration};
 
 macro_rules! icons {
@@ -50,7 +51,7 @@ macro_rules! icons {
 const ICONS: &[(&str, &[u8])] = icons!(
     "clapperboard" "bookmark" "heart" "star" "gift" "gem" "users" "sparkles" "megaphone"
     "plus" "x" "settings" "search" "at-sign" "shield" "columns-2" "external-link" "ellipsis"
-    "reply" "copy" "user" "bell-off" "undo-2" "circle-x" "circle-alert" "trash" "tv" "rotate-cw"
+    "reply" "check" "copy" "user" "bell-off" "undo-2" "circle-x" "circle-alert" "trash" "tv" "rotate-cw"
     "radio" "bell" "eye-off" "download" "smile" "sticky-note" "move-vertical" "log-in"
     // The title bar asks for these by name, everywhere but on macOS.
     "window-minimize" "window-maximize" "window-restore" "window-close"
@@ -181,12 +182,7 @@ fn main() {
             if channel.starts_with(hub::WHISPER_TAG) {
                 return windows::open_main(cx);
             }
-            if !Hub::global(cx).read(cx).popouts.contains_key(&channel) {
-                windows::open_main(cx);
-            }
-            cx.defer(move |cx| {
-                Hub::global(cx).update(cx, |_, cx| cx.emit(HubEvent::Show(channel)));
-            });
+            windows::show_chat(channel, cx);
         });
         cx.on_action(|_: &keys::Quit, cx| cx.quit());
         cx.on_action(|_: &keys::OpenMain, cx| windows::open_main(cx));

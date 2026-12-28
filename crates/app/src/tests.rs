@@ -254,6 +254,85 @@ fn background_chats_count_and_mentions_wait(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn mentions_are_answered_from_where_a_chat_can_be(cx: &mut TestAppContext) {
+    let mut app = start("answers", &[&["ann"], &["bob"]], cx);
+    app.sign_in();
+    let main = app.cx.update(|window, _| window.window_handle());
+    app.hub.update(app.cx, |hub, _| hub.main_window = Some(main));
+    app.resize(1200., 800.);
+    let click = |app: &mut App, what: &'static str| {
+        let at = app.at(what).unwrap_or_else(|| panic!("{what}")).center();
+        app.cx.simulate_click(at, Modifiers::default());
+        app.cx.run_until_parked();
+    };
+    app.say("bob", "1", "eve", "@me first");
+    assert_eq!(app.counts("bob"), (1, 1));
+
+    // Beside the chat, with one click.
+    app.keys("main-d");
+    click(&mut app, "preset-0");
+    assert_eq!(app.tabs(), [vec![vec!["ann"], vec!["/mentions"]], vec![vec!["bob"]]]);
+    assert_eq!(app.joined().last(), Some(&set(&["ann", "bob"])), "it is no channel");
+    // Seen here is seen, but the rest of that chat isn't.
+    assert_eq!(app.counts("bob"), (1, 0));
+    app.say("bob", "2", "zed", "@me second");
+    assert_eq!(app.counts("bob"), (2, 0));
+
+    let replies = |app: &App| -> Vec<(String, String, Option<String>)> {
+        let sent = app.sent.borrow_mut().drain(..).collect::<Vec<_>>();
+        let reply = |c| match c {
+            Command::Send { channel, text, reply_to } => Some((channel, text, reply_to)),
+            _ => None,
+        };
+        sent.into_iter().filter_map(reply).collect()
+    };
+    // The newest is first.
+    click(&mut app, "mention-reply-1");
+    app.write("/ban eve");
+    app.keys("enter");
+    assert!(app.at("mentions-problem").is_some());
+    assert!(replies(&app).is_empty(), "it is not a chat");
+    app.keys("escape");
+    click(&mut app, "mention-reply-1");
+    app.write("hello");
+    app.keys("enter");
+    assert_eq!(replies(&app), [("bob".into(), "hello".into(), Some("1".into()))]);
+    assert!(app.at("answered-1").is_some() && app.at("answered-0").is_none());
+
+    // Twitch didn't take it, so it is there to try again.
+    let text = "You are timed out".to_owned();
+    app.event(Event::Failed { channel: "bob".into(), action: None, text });
+    assert!(app.at("answered-1").is_none() && app.at("mentions-problem").is_some());
+    app.keys("enter");
+    assert_eq!(replies(&app), [("bob".into(), "hello".into(), Some("1".into()))]);
+    assert!(app.at("answered-1").is_some() && app.at("mentions-problem").is_none());
+
+    // It is dragged like a chat, also to its own window and back.
+    let name = app.at("grab-mentions").unwrap().center();
+    app.drag(name, point(px(1300.), px(400.)));
+    assert_eq!(app.tabs(), [[["ann"]], [["bob"]]]);
+    let own = app.hub.read_with(app.cx, |hub, _| hub.popouts["/mentions"]);
+    let mut own = gpui::VisualTestContext::from_window(own, app.cx);
+    own.run_until_parked();
+    let dock = own.debug_bounds("dock").unwrap().center();
+    own.simulate_click(dock, Modifiers::default());
+    own.run_until_parked();
+    assert_eq!(app.tabs(), [[["ann"]], [["bob"]], [["/mentions"]]]);
+
+    // There is only one, and it closes like a chat.
+    app.keys("main-1 main-shift-m");
+    let active = |app: &App| app.hub.read_with(app.cx, |hub, _| hub.settings.workspace.active);
+    assert_eq!(active(&app), 2);
+    click(&mut app, "mention-in-0");
+    assert_eq!(active(&app), 1, "goes to the chat");
+    app.keys("main-3 main-w");
+    assert_eq!(app.tabs(), [[["ann"]], [["bob"]]]);
+    app.keys("main-shift-m");
+    click(&mut app, "as-tab");
+    assert_eq!(app.tabs(), [[["ann"]], [["bob"]], [["/mentions"]]]);
+}
+
+#[gpui::test]
 fn moderating_with_the_keyboard(cx: &mut TestAppContext) {
     let mut app = start("target", &[&["ann"]], cx);
     app.sign_in();

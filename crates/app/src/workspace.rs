@@ -4,20 +4,23 @@ use crate::{
     hub::{Carried, Hub, HubEvent},
     keys::*,
     live::LivePanel,
+    mentions::{Home, MentionsView, Slot, title},
     mouse,
     my_stream::StreamPanel,
     pane::{ChatPane, PaneEvent},
-    panels::{MentionsPanel, NotesPanel, QueuePanel, SearchPanel, ShowUser},
+    panels::{NotesPanel, QueuePanel, SearchPanel, ShowUser},
     settings_view::{SettingsEvent, SettingsView},
     stage::{Stage, StageEvent},
     ui::{self, Dragged, Look, What},
     windows,
 };
 use chat_core::{
+    Command,
     auth::Tools,
     engine::parse_channel,
+    helix::LiveList,
     message::User,
-    settings::{Tab, Workspace as Layout},
+    settings::{MENTIONS, Tab, Workspace as Layout},
 };
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, DispatchPhase, DragMoveEvent, Entity, EntityId,
@@ -39,7 +42,7 @@ use std::{
 /// How high the bar with the tabs is.
 pub const TABS: Pixels = px(40.);
 
-type Column = Vec<Entity<ChatPane>>;
+type Column = Vec<Slot>;
 
 struct TabView {
     /// Stays the same when tabs move, so split sizes follow along.
@@ -48,8 +51,12 @@ struct TabView {
 }
 
 impl TabView {
-    fn panes(&self) -> impl Iterator<Item = &Entity<ChatPane>> {
+    fn slots(&self) -> impl Iterator<Item = &Slot> {
         self.columns.iter().flatten()
+    }
+
+    fn chats(&self) -> impl Iterator<Item = &Entity<ChatPane>> {
+        self.slots().filter_map(Slot::chat)
     }
 }
 
@@ -73,7 +80,7 @@ fn nearest(at: Point<Pixels>, chat: Bounds<Pixels>) -> Place {
 
 enum Side {
     Live(Entity<LivePanel>),
-    Mentions(Entity<MentionsPanel>),
+    Mentions(Entity<MentionsView>),
     Notes(Entity<NotesPanel>),
     Queue(Entity<QueuePanel>),
     Search(Entity<SearchPanel>),
@@ -305,7 +312,7 @@ impl Workspace {
             let mut columns = Vec::new();
             for column in &tab.columns {
                 let panes: Column =
-                    column.iter().filter_map(|login| self.pane(login, window, cx)).collect();
+                    column.iter().filter_map(|name| self.slot(name, window, cx)).collect();
                 if !panes.is_empty() {
                     columns.push(panes);
                 }
@@ -322,49 +329,86 @@ impl Workspace {
         self.tabs.push(TabView { id: self.next_id, columns });
     }
 
-    fn pane(
-        &mut self,
-        login: &str,
+    /// Opens a chat or the mentions, but doesn't put it anywhere yet.
+    fn slot(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<Slot> {
+        let slot = Slot::open(name, false, window, cx)?;
+        let id = slot.id();
+        let events = match &slot {
+            Slot::Chat(pane) => cx.subscribe_in(pane, window, move |this, _, event, window, cx| {
+                this.heard(id, event, window, cx);
+            }),
+            Slot::Mentions(view) => {
+                self.listen_for_users(view, window, cx);
+                cx.subscribe_in(view, window, move |this, _, event: &PaneEvent, window, cx| {
+                    this.heard(id, event, window, cx);
+                })
+            }
+        };
+        self.pane_events.push((id, events));
+        Some(slot)
+    }
+
+    fn listen_for_users(
+        &self,
+        view: &Entity<MentionsView>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<ChatPane>> {
-        let pane = ChatPane::open(login, false, window, cx)?;
-        let events = cx.subscribe_in(&pane, window, |this, pane, event, window, cx| match event {
+    ) {
+        cx.subscribe_in(view, window, |this, _, event: &ShowUser, window, cx| {
+            this.show_user(event, window, cx);
+        })
+        .detach();
+    }
+
+    fn heard(
+        &mut self,
+        id: EntityId,
+        event: &PaneEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
             PaneEvent::Focused => {
-                this.focused = Some(pane.entity_id());
-                let login = pane.read(cx).login.clone();
-                this.hub.update(cx, |hub, cx| hub.follow(&login, cx));
+                self.focused = Some(id);
+                let login = self.focused_pane().map(|pane| pane.read(cx).login.clone());
+                if let Some(login) = login {
+                    self.hub.update(cx, |hub, cx| hub.follow(&login, cx));
+                }
                 cx.notify();
             }
-            PaneEvent::Close => this.close(pane.entity_id(), window, cx),
-            PaneEvent::PopOut => this.pop_out(pane.entity_id(), None, window, cx),
+            PaneEvent::Close => self.close(id, window, cx),
+            PaneEvent::PopOut => self.pop_out(id, None, window, cx),
             PaneEvent::SplitRight => {
-                this.focused = Some(pane.entity_id());
-                this.ask_to_join(Place::Right, window, cx);
+                self.focused = Some(id);
+                self.ask_to_join(Place::Right, window, cx);
             }
             // Only in a window of its own.
             PaneEvent::Dock | PaneEvent::Grabbed(_) => {}
-        });
-        self.pane_events.push((pane.entity_id(), events));
-        Some(pane)
+        }
     }
 
     fn tab(&self) -> Option<&TabView> {
         self.tabs.get(self.active)
     }
 
+    /// What has the keyboard, or else the first thing in the current tab.
+    fn focused_slot(&self) -> Option<&Slot> {
+        let tab = self.tab()?;
+        tab.slots().find(|s| Some(s.id()) == self.focused).or_else(|| tab.slots().next())
+    }
+
     /// The focused chat, or else the first one in the current tab.
     pub fn focused_pane(&self) -> Option<&Entity<ChatPane>> {
         let tab = self.tab()?;
-        let focused = tab.panes().find(|p| Some(p.entity_id()) == self.focused);
-        focused.or_else(|| tab.panes().next())
+        let focused = tab.chats().find(|p| Some(p.entity_id()) == self.focused);
+        focused.or_else(|| tab.chats().next())
     }
 
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.focused_pane().cloned() {
-            Some(pane) => {
-                self.focused = Some(pane.entity_id());
-                pane.update(cx, |pane, cx| pane.focus(window, cx));
+        match self.focused_slot().cloned() {
+            Some(slot) => {
+                self.focused = Some(slot.id());
+                slot.focus(window, cx);
             }
             None => self.focus.focus(window, cx),
         }
@@ -373,12 +417,8 @@ impl Workspace {
 
     /// Tells the hub what this window shows, for unread counts and notifications.
     fn report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown: HashSet<String> = self
-            .tab()
-            .into_iter()
-            .flat_map(TabView::panes)
-            .map(|p| p.read(cx).login.clone())
-            .collect();
+        let shown: HashSet<String> =
+            self.tab().into_iter().flat_map(TabView::slots).map(|slot| slot.name(cx)).collect();
         let (id, focused) = (self.own_id, window.is_window_active());
         let current = self.focused_pane().map(|p| p.read(cx).login.clone());
         self.hub.update(cx, |hub, cx| {
@@ -391,7 +431,7 @@ impl Workspace {
     }
 
     fn layout(&self, cx: &App) -> Layout {
-        let logins = |c: &Column| c.iter().map(|p| p.read(cx).login.clone()).collect();
+        let logins = |c: &Column| c.iter().map(|slot| slot.name(cx)).collect();
         let tabs = self
             .tabs
             .iter()
@@ -407,16 +447,21 @@ impl Workspace {
         self.report(window, cx);
     }
 
+    /// Opens a chat or the mentions.
     pub fn open(&mut self, login: &str, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        // Once is enough for those.
+        if login == MENTIONS && self.has_mentions(cx) {
+            return self.show(login, window, cx);
+        }
         // The hub only runs chats that are in the layout, so add it there first.
         self.hub.update(cx, |hub, cx| {
             hub.change(cx, |s| {
                 s.workspace.tabs.push(Tab { columns: vec![vec![login.to_owned()]] });
             });
         });
-        let Some(pane) = self.pane(login, window, cx) else { return };
-        let id = pane.entity_id();
-        let at = self.focused_pane().map(|p| p.entity_id());
+        let Some(pane) = self.slot(login, window, cx) else { return };
+        let id = pane.id();
+        let at = self.focused_slot().map(Slot::id);
         self.insert(vec![vec![pane]], place, at);
         self.focused = Some(id);
         self.save(window, cx);
@@ -429,7 +474,7 @@ impl Workspace {
         let found = self.tabs.iter().enumerate().find_map(|(ix, tab)| {
             let mut columns = tab.columns.iter().enumerate();
             let (column, row) = columns.find_map(|(column, panes)| {
-                Some((column, panes.iter().position(|p| Some(p.entity_id()) == at)?))
+                Some((column, panes.iter().position(|p| Some(p.id()) == at)?))
             })?;
             Some((ix, column, row))
         });
@@ -453,12 +498,12 @@ impl Workspace {
     }
 
     /// Takes a chat out of its tab without closing it.
-    fn take(&mut self, pane: EntityId) -> Option<Entity<ChatPane>> {
+    fn take(&mut self, pane: EntityId) -> Option<Slot> {
         let current = self.tab().map(|t| t.id);
-        let taken = self.tabs.iter().flat_map(TabView::panes).find(|p| p.entity_id() == pane);
+        let taken = self.tabs.iter().flat_map(TabView::slots).find(|p| p.id() == pane);
         let taken = taken?.clone();
         for tab in &mut self.tabs {
-            tab.columns.iter_mut().for_each(|c| c.retain(|p| p.entity_id() != pane));
+            tab.columns.iter_mut().for_each(|c| c.retain(|p| p.id() != pane));
             tab.columns.retain(|c| !c.is_empty());
         }
         self.tabs.retain(|t| !t.columns.is_empty());
@@ -511,7 +556,7 @@ impl Workspace {
                 None => return,
             },
         };
-        self.focused = chats.iter().flatten().next().map(|p| p.entity_id());
+        self.focused = chats.iter().flatten().next().map(Slot::id);
         self.insert(chats, place, Some(at));
         self.save(window, cx);
         self.focus_active(window, cx);
@@ -529,12 +574,12 @@ impl Workspace {
         let to = tab.unwrap_or(self.tabs.len().saturating_sub(1));
         let home = |t: &TabView| match what {
             What::Tab(id) => t.id == id,
-            What::Chat(id) => t.panes().any(|p| p.entity_id() == id),
+            What::Chat(id) => t.slots().any(|p| p.id() == id),
         };
         let Some(from) = self.tabs.iter().position(home) else { return };
         match what {
             // One of several, so it gets a tab of its own.
-            What::Chat(id) if self.tabs[from].panes().count() > 1 => {
+            What::Chat(id) if self.tabs[from].slots().count() > 1 => {
                 let Some(pane) = self.take(id) else { return };
                 self.insert(vec![vec![pane]], Place::Tab, None);
                 if let Some(to) = tab {
@@ -597,14 +642,14 @@ impl Workspace {
         for column in chats {
             let mut panes = Column::new();
             for login in column.iter().filter(|login| layout.popouts.contains(login)) {
-                panes.extend(self.pane(login, window, cx));
+                panes.extend(self.slot(login, window, cx));
             }
             if !panes.is_empty() {
                 columns.push(panes);
             }
         }
         let Some(first) = columns.first().and_then(|column| column.first()) else { return };
-        self.focused = Some(first.entity_id());
+        self.focused = Some(first.id());
         let (at, place) = landing.map_or((None, Place::Tab), |(at, place)| (Some(at), place));
         self.insert(columns, place, at);
         if let Some(spot) = spot {
@@ -634,8 +679,8 @@ impl Workspace {
     fn tear_off(&mut self, chats: &[EntityId], window: &mut Window, cx: &mut Context<Self>) {
         let mut columns = Vec::new();
         for column in self.tabs.iter().flat_map(|tab| &tab.columns) {
-            let own = column.iter().filter(|p| chats.contains(&p.entity_id()));
-            let own: Vec<_> = own.map(|p| p.read(cx).login.clone()).collect();
+            let own = column.iter().filter(|p| chats.contains(&p.id()));
+            let own: Vec<_> = own.map(|p| p.name(cx)).collect();
             if !own.is_empty() {
                 columns.push(own);
             }
@@ -657,7 +702,7 @@ impl Workspace {
     /// they can become a tab or splits again.
     fn fly(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(carried) = &self.hub.read(cx).carried else { return };
-        let names: Vec<_> = carried.chats().map(String::as_str).collect();
+        let names: Vec<_> = carried.chats().map(|name| title(name)).collect();
         let name = names.join(" + ");
         let back = Bounds::new(Point::default(), window.viewport_size()).contains(&at);
         let chat = back.then(|| (name, window.bounds().origin + at));
@@ -688,7 +733,7 @@ impl Workspace {
             Some(What::Chat(id)) => vec![id],
             Some(What::Tab(id)) => {
                 let tab = self.tabs.iter().find(|t| t.id == id);
-                tab.into_iter().flat_map(TabView::panes).map(|p| p.entity_id()).collect()
+                tab.into_iter().flat_map(TabView::slots).map(Slot::id).collect()
             }
             None => Vec::new(),
         }
@@ -714,8 +759,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let found = self.tabs.iter().flat_map(TabView::panes).find(|p| p.entity_id() == pane);
-        let Some(login) = found.map(|p| p.read(cx).login.clone()) else { return };
+        let found = self.tabs.iter().flat_map(TabView::slots).find(|p| p.id() == pane);
+        let Some(login) = found.map(|p| p.name(cx)) else { return };
         self.remove(pane);
         let mut layout = self.layout(cx);
         if !layout.popouts.contains(&login) {
@@ -730,8 +775,8 @@ impl Workspace {
     /// Goes to the tab with this chat, or opens it if it has none.
     fn show(&mut self, login: &str, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.tabs.iter().enumerate().find_map(|(ix, tab)| {
-            let pane = tab.panes().find(|p| p.read(cx).login == login)?;
-            Some((ix, pane.entity_id()))
+            let pane = tab.slots().find(|p| p.name(cx) == login)?;
+            Some((ix, pane.id()))
         });
         if let Some((ix, pane)) = found {
             self.focused = Some(pane);
@@ -782,12 +827,38 @@ impl Workspace {
             }
         }));
         self.join = Some(Join { place, input, problem: None });
+        // For the buttons.
+        let hub = self.hub.read(cx);
+        if hub.account().is_some_and(|a| a.can_see_followed()) {
+            hub.command(Command::LoadLive(LiveList::Followed));
+        }
         cx.notify();
+    }
+
+    /// What one click opens: the mentions, the user's own chat and followed
+    /// channels that are live. Those that are open already are left out.
+    fn presets(&self, cx: &App) -> Vec<(String, &'static str)> {
+        let hub = self.hub.read(cx);
+        let open = hub.settings.workspace.channels();
+        let mine = hub.account().map(|a| (a.login.clone(), "user"));
+        let live = hub.live.get(&LiveList::Followed).into_iter().flatten();
+        let live = live.map(|s| (s.login.clone(), "radio"));
+        let own = mine.as_ref().map(|(login, _)| login.clone());
+        let live = live.filter(|(login, _)| Some(login) != own.as_ref());
+        let chats = mine.clone().into_iter().chain(live.take(20));
+        let chats = chats.filter(|(login, _)| !open.contains(login)).take(7);
+        let mentions = (!self.has_mentions(cx)).then(|| (MENTIONS.to_owned(), "at-sign"));
+        mentions.into_iter().chain(chats).collect()
     }
 
     fn join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(join) = &mut self.join else { return };
-        match parse_channel(&join.input.read(cx).value()) {
+        let typed = join.input.read(cx).value();
+        let channel = match typed.trim() {
+            MENTIONS => Some(MENTIONS.to_owned()),
+            typed => parse_channel(typed),
+        };
+        match channel {
             Some(login) => {
                 let place = join.place;
                 self.join = None;
@@ -866,9 +937,22 @@ impl Workspace {
     }
 
     pub fn show_mentions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = matches!(self.side, Some(Side::Mentions(_)));
-        let side = (!open).then(|| Side::Mentions(cx.new(|_| MentionsPanel)));
-        self.toggle_side(side, window, cx);
+        if matches!(self.side, Some(Side::Mentions(_))) {
+            return self.toggle_side(None, window, cx);
+        }
+        if self.has_mentions(cx) {
+            return windows::show_chat(MENTIONS.into(), cx);
+        }
+        let view = cx.new(|cx| MentionsView::new(Home::Side, window, cx));
+        self.listen_for_users(&view, window, cx);
+        self.toggle_side(Some(Side::Mentions(view)), window, cx);
+    }
+
+    /// Whether they are in a tab or a window of their own.
+    fn has_mentions(&self, cx: &App) -> bool {
+        let layout = &self.hub.read(cx).settings.workspace;
+        let tabbed = layout.tabs.iter().flat_map(|tab| tab.columns.iter().flatten());
+        tabbed.chain(&layout.popouts).any(|name| name == MENTIONS)
     }
 
     pub fn show_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -918,7 +1002,12 @@ impl Workspace {
             return self.toggle_side(None, window, cx);
         }
         let panel = cx.new(|cx| NotesPanel::new(window, cx));
-        cx.subscribe_in(&panel, window, |this, _, user: &User, _, cx| {
+        cx.subscribe_in(&panel, window, |this, _, user: &User, window, cx| {
+            // The card is part of a chat.
+            if this.focused_pane().is_none() {
+                let chat = this.tabs.iter().position(|tab| tab.chats().next().is_some());
+                this.go_to(chat.unwrap_or(this.active), window, cx);
+            }
             if let Some(pane) = this.focused_pane().cloned() {
                 pane.update(cx, |pane, cx| pane.open_card(user.clone(), cx));
             }
@@ -951,7 +1040,7 @@ impl Workspace {
             }),
             "down" => self.open("bob", Place::Down, window, cx),
             "popout" => {
-                let pane = self.focused_pane().map(|p| p.entity_id());
+                let pane = self.focused_slot().map(Slot::id);
                 pane.into_iter().for_each(|id| self.pop_out(id, None, window, cx));
             }
             other => {
@@ -979,18 +1068,22 @@ impl Workspace {
             let on = ix == self.active;
             let (mut unread, mut mentions) = (0, 0);
             let mut names = Vec::new();
-            for pane in tab.panes() {
-                let login = pane.read(cx).login.clone();
+            let all = tab.slots().any(|slot| slot.chat().is_none());
+            for slot in tab.slots() {
+                let login = slot.name(cx);
                 if let Some(channel) = hub.channels.get(&login) {
                     unread += channel.read(cx).unread;
                     mentions += channel.read(cx).mentions;
                 }
-                names.push(login);
+                names.push(title(&login).to_owned());
+            }
+            if all {
+                mentions = hub.unread_mentions(cx);
             }
             let label: SharedString = names.join(" + ").into();
             let dragged = Dragged::new(What::Tab(tab.id), label.clone());
             let (hover, drop) = (p.raised.opacity(0.6), p.accent.opacity(0.25));
-            let first = tab.panes().next().map(|p| p.entity_id());
+            let first = tab.slots().next().map(Slot::id);
             let (cells, id) = (self.tab_cells.clone(), tab.id);
             let measure = move |bounds, _: &mut Window, _: &mut App| {
                 cells.borrow_mut().insert(id, bounds);
@@ -1243,8 +1336,8 @@ impl Workspace {
                 )
                 .into_any_element();
         };
-        let several = tab.panes().count() > 1;
-        let focused = self.focused_pane().map(|p| p.entity_id());
+        let several = tab.slots().count() > 1;
+        let focused = self.focused_slot().map(Slot::id);
         let landing = self.landing.filter(|_| cx.has_active_drag() || self.incoming.is_some());
         self.cells.borrow_mut().clear();
         // Shows the half that dragged chats will take.
@@ -1262,8 +1355,8 @@ impl Workspace {
                 .border_color(p.accent)
                 .bg(p.accent.opacity(0.25))
         };
-        let cell = |pane: &Entity<ChatPane>| {
-            let id = pane.entity_id();
+        let cell = |slot: &Slot| {
+            let id = slot.id();
             let on = several && Some(id) == focused;
             let cells = self.cells.clone();
             let measure = move |bounds, _: &mut Window, _: &mut App| {
@@ -1281,7 +1374,7 @@ impl Workspace {
                 .border_t_2()
                 .border_color(if on { p.accent } else { p.background })
                 .child(gpui::canvas(measure, |_, _, _, _| ()).absolute().inset_0())
-                .child(pane.clone())
+                .child(slot.draw())
                 .children(here.map(|(_, place)| half(place)))
         };
         let columns = tab.columns.iter().enumerate().map(|(ix, column)| {
@@ -1295,8 +1388,7 @@ impl Workspace {
             };
             // A column next to this one is as high as all of it.
             let beside = landing.filter(|(at, place)| {
-                matches!(place, Place::Left | Place::Right)
-                    && column.iter().any(|p| p.entity_id() == *at)
+                matches!(place, Place::Left | Place::Right) && column.iter().any(|p| p.id() == *at)
             });
             resizable_panel().size_range(px(200.)..px(6000.)).child(
                 div()
@@ -1391,7 +1483,7 @@ impl Workspace {
 
     fn side_panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let p = ui::palette(cx);
-        let (title, panel) = match self.side.as_ref()? {
+        let (heading, panel) = match self.side.as_ref()? {
             Side::Live(panel) => ("Live", panel.clone().into_any_element()),
             Side::Mentions(panel) => ("Mentions", panel.clone().into_any_element()),
             Side::Notes(panel) => ("Your notes", panel.clone().into_any_element()),
@@ -1418,7 +1510,17 @@ impl Workspace {
                         .pl(px(14.))
                         .pr(px(5.))
                         .font_weight(FontWeight::BOLD)
-                        .child(title)
+                        .child(div().flex_1().child(heading))
+                        .when(matches!(self.side, Some(Side::Mentions(_))), |d| {
+                            d.child(
+                                ui::icon_button("as-tab", "plus", "Open as a tab", &p)
+                                    .debug_selector(|| "as-tab".into())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.side = None;
+                                        this.open(MENTIONS, Place::Tab, window, cx);
+                                    })),
+                            )
+                        })
                         .child(ui::icon_button("close-side", "x", "Close", &p).on_click(
                             cx.listener(|this, _, window, cx| this.toggle_side(None, window, cx)),
                         )),
@@ -1471,15 +1573,42 @@ impl Workspace {
         } else if let Some(view) = &self.settings {
             view.clone().into_any_element()
         } else if let Some(join) = &self.join {
-            let title = match join.place {
+            let question = match join.place {
                 Place::Tab => "Open a chat",
                 Place::Right => "Open a chat to the right",
                 Place::Down => "Open a chat below",
                 Place::Left => "Open a chat on the left",
                 Place::Up => "Open a chat above",
             };
+            let presets = self.presets(cx).into_iter().enumerate().map(|(ix, (name, icon))| {
+                let label = match icon {
+                    "user" => "Your chat".to_owned(),
+                    _ => title(&name).to_owned(),
+                };
+                let (place, hover) = (join.place, p.border);
+                div()
+                    .id(("preset", ix))
+                    .debug_selector(move || format!("preset-{ix}"))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .rounded(px(13.))
+                    .bg(p.raised)
+                    .hover(move |s| s.bg(hover))
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .child(ui::icon(icon, if icon == "radio" { p.danger } else { p.dim }))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.join = None;
+                        this.open(&name, place, window, cx);
+                    }))
+            });
+            let presets: Vec<_> = presets.collect();
             card()
-                .child(heading(title))
+                .child(heading(question))
                 .child(Input::new(&join.input))
                 .children(join.problem.map(|text| div().text_color(p.danger).child(text)))
                 .child(
@@ -1488,6 +1617,9 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, window, cx| this.join(window, cx))),
                     ),
                 )
+                .when(!presets.is_empty(), |d| {
+                    d.child(div().flex().flex_wrap().gap(px(6.)).children(presets))
+                })
                 .into_any_element()
         } else {
             return None;
@@ -1633,7 +1765,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseChat, window, cx| {
                 if this.has_dialog() {
                     this.dismiss(window, cx);
-                } else if let Some(id) = this.focused_pane().map(|p| p.entity_id()) {
+                } else if let Some(id) = this.focused_slot().map(Slot::id) {
                     this.close(id, window, cx);
                 } else {
                     match this.hub.read(cx).settings.keep_running_in_background {
@@ -1649,7 +1781,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, go: &GoToTab, window, cx| this.go_to(go.0, window, cx)))
             .on_action(cx.listener(|this, _: &PopOut, window, cx| {
-                if let Some(id) = this.focused_pane().map(|p| p.entity_id()) {
+                if let Some(id) = this.focused_slot().map(Slot::id) {
                     this.pop_out(id, None, window, cx);
                 }
             }))

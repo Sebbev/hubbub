@@ -21,7 +21,7 @@ use chat_core::{
     mentions::{Hidden, in_quiet_hours},
     message::{Kind, User},
     notes::Notes,
-    settings::{Appearance, Paths, StreamerMode, Workspace},
+    settings::{Animation, Appearance, MENTIONS, Paths, StreamerMode, Workspace},
 };
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, EntityId, EventEmitter, Global, Pixels,
@@ -105,6 +105,14 @@ impl Channel {
 pub struct Mention {
     pub channel: String,
     pub row: Rc<Row>,
+    /// What the user replied.
+    pub answer: Option<String>,
+}
+
+impl Mention {
+    pub fn id(&self) -> String {
+        self.row.message.borrow().id.clone()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -226,6 +234,8 @@ pub struct Hub {
     pub palette: Palette,
     /// Newest first.
     pub mentions: VecDeque<Mention>,
+    /// The channel and ID of the mention that was replied to last.
+    answering: Option<(String, String, Instant)>,
     pub queue: Vec<QueueItem>,
     pub moderated: Vec<TwitchChannel>,
     pub queue_problem: Option<String>,
@@ -315,6 +325,7 @@ impl Hub {
                 can_install: false,
                 themes,
                 mentions: VecDeque::new(),
+                answering: None,
                 queue: Vec::new(),
                 moderated: Vec::new(),
                 queue_problem: None,
@@ -662,6 +673,40 @@ impl Hub {
         self.command(Command::SetChannels(wanted));
     }
 
+    // Writing
+
+    pub fn say(
+        &mut self,
+        channel: &str,
+        text: String,
+        reply_to: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.answering = None;
+        if let Some(id) = &reply_to
+            && let Some(mention) = self.mentions.iter_mut().find(|m| m.id() == *id)
+        {
+            mention.answer = Some(text.clone());
+            self.answering = Some((channel.to_owned(), id.clone(), Instant::now()));
+            cx.notify();
+        }
+        self.command(Command::Send { channel: channel.into(), text, reply_to });
+    }
+
+    /// What the user replied to the mention with this ID.
+    pub fn answer_to(&self, id: &str) -> Option<&String> {
+        self.mentions.iter().find(|m| m.id() == id)?.answer.as_ref()
+    }
+
+    /// Like in its chat, without what would make them all look alike.
+    pub fn style_for_mentions(&self, login: &str, cx: &App) -> RowStyle {
+        let style = match self.channels.get(login) {
+            Some(channel) => (*channel.read(cx).style).clone(),
+            None => self.style(login, Arc::default()),
+        };
+        RowStyle { alternate: false, animation: Animation::Never, ..style }
+    }
+
     // Who sees what
 
     pub fn set_viewer(
@@ -684,6 +729,13 @@ impl Hub {
                     cx.notify();
                 }
             }
+        }
+        // Whoever sees the mentions has seen those of all chats.
+        if focused && channels.contains(MENTIONS) && self.unread_mentions(cx) > 0 {
+            for channel in self.channels.values() {
+                channel.update(cx, |c, _| c.mentions = 0);
+            }
+            cx.notify();
         }
         self.viewers.insert(view, (channels, focused));
     }
@@ -944,6 +996,14 @@ impl Hub {
             Event::Shown { action, result } => self.shown(action, result, cx),
             Event::Done { channel, action, label } => self.done(channel, action, label, cx),
             Event::Failed { channel, action, text } => {
+                // Not answered after all.
+                if action.is_none()
+                    && let Some((_, id, at)) = self.answering.take_if(|(to, ..)| *to == channel)
+                    && at.elapsed() < Duration::from_secs(30)
+                    && let Some(mention) = self.mentions.iter_mut().find(|m| m.id() == id)
+                {
+                    mention.answer = None;
+                }
                 // Put a queue item back if deciding on it failed.
                 if let Some(
                     ModAction::AutoMod { message_id: id, .. }
@@ -1068,6 +1128,7 @@ impl Hub {
         let Some(channel) = self.channels.get(&login).cloned() else { return };
         let settings = self.settings.channel(&login);
         let (visible, being_read) = (self.visible(&login), self.being_read(&login));
+        let told = being_read || self.being_read(MENTIONS);
         let hidden = self.hidden.clone();
         let seen = |m: &&Message| !hidden.covers(m);
         let count = messages.iter().filter(|m| m.system.is_none()).filter(seen).count();
@@ -1083,7 +1144,7 @@ impl Hub {
             if !visible {
                 c.unread += count;
             }
-            if !being_read && !settings.muted {
+            if !told && !settings.muted {
                 c.mentions += highlights.len();
             }
             cx.notify();
@@ -1093,10 +1154,10 @@ impl Hub {
             highlights.iter().filter_map(row).collect::<Vec<_>>()
         });
         for row in mentioned {
-            if !being_read && !settings.muted {
+            if !told && !settings.muted {
                 self.notify_user(&login, &row, cx);
             }
-            self.mentions.push_front(Mention { channel: login.clone(), row });
+            self.mentions.push_front(Mention { channel: login.clone(), row, answer: None });
             self.mentions.truncate(200);
         }
     }

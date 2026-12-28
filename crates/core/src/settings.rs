@@ -220,6 +220,10 @@ pub struct ChannelSettings {
     pub animation: Option<Animation>,
 }
 
+/// Stands for the mentions from all chats where a layout has a channel. No
+/// channel can be called that.
+pub const MENTIONS: &str = "/mentions";
+
 /// Tabs hold columns, and columns hold chats stacked on top of each other.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -238,7 +242,7 @@ pub struct Tab {
 impl Workspace {
     pub fn channels(&self) -> BTreeSet<String> {
         let tabbed = self.tabs.iter().flat_map(|t| t.columns.iter().flatten());
-        tabbed.chain(&self.popouts).cloned().collect()
+        tabbed.chain(&self.popouts).filter(|name| *name != MENTIONS).cloned().collect()
     }
 }
 
@@ -376,10 +380,9 @@ mod tests {
         settings
             .channels
             .insert("xqc".into(), ChannelSettings { muted: true, ..Default::default() });
-        settings
-            .workspace
-            .tabs
-            .push(Tab { columns: vec![vec!["a".into(), "b".into()], vec!["c".into()]] });
+        settings.workspace.tabs.push(Tab {
+            columns: vec![vec!["a".into(), "b".into()], vec!["c".into(), MENTIONS.into()]],
+        });
         (0..20).for_each(|n| settings.used_emote(&format!("e{}", n % 18)));
         assert_eq!(settings.recent_emotes.len(), 16);
         assert_eq!(settings.recent_emotes[..3], ["e1", "e0", "e17"]);

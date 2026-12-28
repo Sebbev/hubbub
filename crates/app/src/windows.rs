@@ -5,13 +5,15 @@ use crate::{
     card::UserCard,
     hub::{Hub, HubEvent},
     keys::{CloseChat, SelectMessage, ShowSettings, UndoModeration, WatchStream},
+    mentions::{Slot, title},
     mouse,
-    pane::{ChatPane, PaneEvent},
+    pane::PaneEvent,
+    panels::ShowUser,
     select::DRAG,
     ui,
     workspace::{TABS, Workspace},
 };
-use chat_core::settings::Tab;
+use chat_core::settings::{MENTIONS, Tab};
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, DispatchPhase, Entity,
     FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent,
@@ -330,7 +332,7 @@ struct Returning {
 }
 
 struct PopOut {
-    pane: Entity<ChatPane>,
+    pane: Slot,
     carried: Option<Returning>,
     /// The window, for the system.
     raw: Option<isize>,
@@ -344,8 +346,8 @@ struct PopOut {
 }
 
 impl PopOut {
-    fn new(pane: Entity<ChatPane>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let login = pane.read(cx).login.clone();
+    fn new(pane: Slot, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let login = pane.name(cx);
         let subscriptions = vec![
             cx.observe_window_activation(window, |this, window, cx| this.report(window, cx)),
             cx.subscribe_in(&Hub::global(cx), window, move |_, _, event, window, _| {
@@ -362,13 +364,16 @@ impl PopOut {
                     this.moved(cx);
                 }
             }),
-            cx.subscribe(&pane, |this, pane, event, cx| match event {
-                PaneEvent::Dock => dock(pane.read(cx).login.clone(), cx),
-                PaneEvent::Grabbed(at) => {
-                    this.carried = Some(Returning { start: *at, moving: false, over: false });
+            match &pane {
+                Slot::Chat(pane) => cx.subscribe(pane, |this, _, event, cx| this.heard(event, cx)),
+                Slot::Mentions(view) => {
+                    cx.subscribe(view, |_, _, who: &ShowUser, cx| {
+                        show_chat(who.channel.clone(), cx)
+                    })
+                    .detach();
+                    cx.subscribe(view, |this, _, event, cx| this.heard(event, cx))
                 }
-                _ => {}
-            }),
+            },
             cx.on_release({
                 let id = cx.entity_id();
                 move |_, cx| Hub::global(cx).update(cx, |hub, _| hub.remove_viewer(id))
@@ -384,8 +389,18 @@ impl PopOut {
             _subscriptions: subscriptions,
         };
         this.report(window, cx);
-        this.pane.update(cx, |pane, cx| pane.focus(window, cx));
+        this.pane.focus(window, cx);
         this
+    }
+
+    fn heard(&mut self, event: &PaneEvent, cx: &mut Context<Self>) {
+        match event {
+            PaneEvent::Dock => dock(self.pane.name(cx), cx),
+            PaneEvent::Grabbed(at) => {
+                self.carried = Some(Returning { start: *at, moving: false, over: false });
+            }
+            _ => {}
+        }
     }
 
     /// The system moves the window, and tells nothing about the mouse.
@@ -400,7 +415,7 @@ impl PopOut {
                     if held {
                         this.look_for_tabs(cx);
                     } else if this.over_tabs {
-                        dock(this.pane.read(cx).login.clone(), cx);
+                        dock(this.pane.name(cx), cx);
                     }
                 });
                 if !held || more.is_err() {
@@ -432,7 +447,7 @@ impl PopOut {
             spot.ok().flatten()
         });
         if spot.is_some() || self.over_tabs {
-            let chat = spot.map(|at| (self.pane.read(cx).login.clone(), at));
+            let chat = spot.map(|at| (title(&self.pane.name(cx)).to_owned(), at));
             hub.update(cx, |_, cx| cx.emit(HubEvent::Incoming(chat)));
         }
         if self.over_tabs != spot.is_some() {
@@ -454,7 +469,7 @@ impl PopOut {
         let main = main.and_then(|main| main.update(cx, |_, window, _| window.bounds()).ok());
         let over = held && carried.moving && !inside && main.is_some_and(|m| m.contains(&spot));
         if over || carried.over {
-            let chat = over.then(|| (self.pane.read(cx).login.clone(), spot));
+            let chat = over.then(|| (title(&self.pane.name(cx)).to_owned(), spot));
             hub.update(cx, |_, cx| cx.emit(HubEvent::Incoming(chat)));
         }
         carried.over = over;
@@ -465,12 +480,12 @@ impl PopOut {
     }
 
     fn report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = HashSet::from([self.pane.read(cx).login.clone()]);
+        let shown = HashSet::from([self.pane.name(cx)]);
         let (id, focused) = (cx.entity_id(), window.is_window_active());
-        let login = self.pane.read(cx).login.clone();
+        let login = self.pane.name(cx);
         Hub::global(cx).update(cx, |hub, cx| {
             hub.set_viewer(id, shown, focused, cx);
-            if focused {
+            if focused && login != MENTIONS {
                 hub.follow(&login, cx);
             }
         });
@@ -480,7 +495,7 @@ impl PopOut {
 impl Render for PopOut {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = ui::palette(cx);
-        let login = self.pane.read(cx).login.clone();
+        let login = self.pane.name(cx);
         let (moved, released) = (cx.weak_entity(), cx.weak_entity());
         let mouse = move |_, _, window: &mut Window, _: &mut App| {
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
@@ -493,7 +508,7 @@ impl Render for PopOut {
                     released
                         .update(cx, |this, cx| {
                             if this.carried.take().is_some_and(|carried| carried.over) {
-                                dock(this.pane.read(cx).login.clone(), cx);
+                                dock(this.pane.name(cx), cx);
                             }
                             cx.notify();
                         })
@@ -523,10 +538,14 @@ impl Render for PopOut {
             .child(gpui::canvas(|_, _, _| (), mouse).absolute().size(px(0.)))
             .children(hint)
             .on_action(cx.listener(|this, _: &SelectMessage, window, cx| {
-                this.pane.update(cx, |pane, cx| pane.toggle_target(window, cx));
+                if let Some(pane) = this.pane.chat() {
+                    pane.update(cx, |pane, cx| pane.toggle_target(window, cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &WatchStream, _, cx| {
-                this.pane.update(cx, |pane, cx| pane.watch(cx));
+                if let Some(pane) = this.pane.chat() {
+                    pane.update(cx, |pane, cx| pane.watch(cx));
+                }
             }))
             .on_action(|_: &UndoModeration, _, cx| {
                 Hub::global(cx).update(cx, |hub, cx| hub.undo_last(cx));
@@ -537,8 +556,20 @@ impl Render for PopOut {
             }))
             .on_action(|_: &ShowSettings, _, cx| show_settings(cx))
             .child(TitleBar::new().h(px(38.)))
-            .child(div().flex_1().min_h(px(0.)).child(self.pane.clone()))
+            .child(div().flex_1().min_h(px(0.)).child(self.pane.draw()))
     }
+}
+
+/// Goes to a chat, in whichever window it is.
+pub fn show_chat(channel: String, cx: &mut App) {
+    // The window this comes from may be busy until then.
+    cx.defer(move |cx| {
+        let hub = Hub::global(cx);
+        if !hub.read(cx).popouts.contains_key(&channel) {
+            open_main(cx);
+        }
+        cx.defer(move |cx| hub.update(cx, |_, cx| cx.emit(HubEvent::Show(channel))));
+    });
 }
 
 /// Settings live in the main window.
@@ -592,7 +623,7 @@ pub fn open_popout(login: String, at: Option<Point<Pixels>>, cx: &mut App) {
     {
         return;
     }
-    let mut options = options(400., 640., &login, cx);
+    let mut options = options(400., 640., title(&login), cx);
     if let Some(at) = at {
         put(&mut options, at + HELD, at, cx);
     }
@@ -613,7 +644,7 @@ pub fn open_popout(login: String, at: Option<Point<Pixels>>, cx: &mut App) {
             mouse::bring(raw, HELD + APART * ix as f32, cx);
             carried.raw.extend(raw.map(|raw| (name.clone(), raw)));
         });
-        let pane = ChatPane::open(&name, true, window, cx).expect("pop-outs are in the layout");
+        let pane = Slot::open(&name, true, window, cx).expect("pop-outs are in the layout");
         let view = cx.new(|cx| PopOut::new(pane, window, cx));
         cx.new(|cx| Root::new(view, window, cx))
     });

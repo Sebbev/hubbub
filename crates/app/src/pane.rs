@@ -979,8 +979,8 @@ impl ChatPane {
             }
         } else {
             let reply_to = self.reply_to.take().map(|r| r.message.borrow().id.clone());
-            let command = Command::Send { channel: self.login.clone(), text, reply_to };
-            self.hub.read(cx).command(command);
+            let login = self.login.clone();
+            self.hub.update(cx, |hub, cx| hub.say(&login, text, reply_to, cx));
         }
         self.picker = None;
         self.sent.push(typed);
