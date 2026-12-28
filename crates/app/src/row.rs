@@ -1,12 +1,14 @@
 //! One chat message. Text is shaped and wrapped once per width, then reused.
 
 use crate::{
-    images::ImageStore,
+    effects,
+    images::{ImageStore, Picture},
     theme::{Palette, readable},
 };
 use chat_core::{
     Emote, Message, Token,
     badges::{Badge, BadgeArt, BadgeIndex},
+    emotes::effect,
     message::{Kind, apply_emotes, is_overlay},
     settings::Animation,
 };
@@ -83,7 +85,8 @@ pub enum Hit {
     User,
     Mention(String),
     Link(String),
-    Emote(Arc<Emote>),
+    /// With what to call it.
+    Emote(String),
     /// The badge's title.
     Badge(String),
     /// What the user wrote about them.
@@ -94,7 +97,8 @@ enum Kind_ {
     Text(Rc<ShapedLine>),
     /// Small label on a tinted background.
     Chip(Rc<ShapedLine>, Hsla),
-    Emote(Arc<Emote>),
+    /// With what [`effect`]s, together.
+    Emote(Arc<Emote>, u32),
     Badge(Arc<BadgeArt>),
     /// Marks someone the user wrote a note about.
     Note,
@@ -308,7 +312,8 @@ impl Row {
     }
 
     pub fn apply_emotes(&self, index: &chat_core::EmoteIndex) {
-        if apply_emotes(&mut self.message.borrow_mut().tokens, index) {
+        let message = &mut *self.message.borrow_mut();
+        if apply_emotes(&mut message.tokens, &message.user.login, index) {
             self.forget_layout();
         }
     }
@@ -568,7 +573,7 @@ impl<'a> Builder<'a> {
             self.text(&written_name(message), FontWeight::BOLD, color, Some(Hit::User));
         }
         let body = if action { color } else { p.text };
-        for token in &message.tokens {
+        for (ix, token) in message.tokens.iter().enumerate() {
             match token {
                 Token::Text(text) => self.text(text, FontWeight::NORMAL, body, None),
                 Token::Link(url) => {
@@ -578,7 +583,14 @@ impl<'a> Builder<'a> {
                     let hit = Some(Hit::Mention(name.clone()));
                     self.text(&format!("@{name}"), FontWeight::BOLD, body, hit);
                 }
-                Token::Emote(emote) => self.emote(token, emote, images),
+                // Already part of the emote before it.
+                Token::Emote(emote) if emote.effects != 0 => {
+                    add_word(&mut self.text, &emote.name);
+                }
+                Token::Emote(emote) => {
+                    let (effects, label) = effects_on(emote, &message.tokens[ix + 1..]);
+                    self.emote(token, emote, effects, label, images);
+                }
             }
         }
     }
@@ -600,17 +612,32 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn emote(&mut self, token: &Token, emote: &Arc<Emote>, images: &ImageStore) {
-        let height = self.style.emote_height;
+    fn emote(
+        &mut self,
+        token: &Token,
+        emote: &Arc<Emote>,
+        effects: u32,
+        label: String,
+        images: &ImageStore,
+    ) {
+        let mut height = self.style.emote_height;
         let aspect = images.aspect(emote);
         self.guessed |= aspect.is_none();
-        let width = (height * aspect.unwrap_or(1.)).min(self.width - PAD_X * 2.);
-        let hit = Some(Hit::Emote(emote.clone()));
-        let kind = Kind_::Emote(emote.clone());
+        let mut aspect = aspect.unwrap_or(1.);
+        if effects & effect::GROW_X != 0 {
+            aspect = (aspect * 2.).min(4.);
+        }
+        if effects & effect::ROTATE != 0 && aspect > 1. {
+            // Otherwise it would hit what is next to it.
+            height /= aspect;
+        }
+        let width = (height * aspect).min(self.width - PAD_X * 2.);
+        let hit = Some(Hit::Emote(label));
+        let kind = Kind_::Emote(emote.clone(), effects);
         let span = Some(add_word(&mut self.text, &emote.name));
         if is_overlay(token)
             && let Some(below) = self.pieces[self.line_start..].last()
-            && matches!(below.kind, Kind_::Emote(_))
+            && matches!(below.kind, Kind_::Emote(..))
         {
             let at = point(below.at.x + (below.width - width) / 2., px(0.));
             let line = self.lines.len();
@@ -618,6 +645,76 @@ impl<'a> Builder<'a> {
             return;
         }
         self.place(width, height, px(4.), kind, hit, span);
+    }
+}
+
+/// What the effects right after an emote do together, and what to call it all,
+/// such as `Kappa ffzX · Twitch`.
+fn effects_on(emote: &Emote, after: &[Token]) -> (u32, String) {
+    let (mut effects, mut name) = (0, emote.name.clone());
+    for token in after {
+        let Token::Emote(effect) = token else { break };
+        if effect.effects == 0 {
+            break;
+        }
+        // Twice does the same as once.
+        if effects & effect.effects != effect.effects {
+            effects |= effect.effects;
+            name = format!("{name} {}", effect.name);
+        }
+    }
+    (effects, format!("{name} · {}", emote.provider.label()))
+}
+
+/// An emote with effects.
+struct Drawn {
+    area: Bounds<Pixels>,
+    /// How large a pixel of a normal emote is.
+    unit: Pixels,
+    effects: u32,
+    frame: usize,
+    now: Option<u64>,
+}
+
+impl Drawn {
+    fn paint(
+        &self,
+        emote: &Emote,
+        picture: &Picture,
+        images: &mut ImageStore,
+        window: &mut Window,
+    ) {
+        let pose = effects::pose(self.effects, self.now);
+        let room = self.area.size;
+        let shape = room.width / room.height;
+        // Stretching has to be done to the pixels too, or the edges take some
+        // color from whatever is beside it in the GPU's memory.
+        let stretched = self.effects & effect::GROW_X != 0;
+        let (image, frame, larger) = if pose.look == Default::default() && !stretched {
+            (picture.image.clone(), self.frame, [1., 1.])
+        } else {
+            let (image, larger) = images.changed(emote, picture, self.frame, pose.look, shape);
+            (image, 0, larger)
+        };
+        let area = size(room.width * pose.width * larger[0], room.height * pose.height * larger[1]);
+        let mut middle = self.area.center() + point(self.unit * pose.x, self.unit * pose.y);
+        if pose.standing {
+            middle.y = self.area.bottom() - area.height / 2.;
+        }
+        let area = Bounds::new(middle - point(area.width / 2., area.height / 2.), area);
+        let mut paint = |at: Bounds<Pixels>, image| {
+            window.paint_image(area, at, Corners::default(), image, frame, false).ok();
+        };
+        match self.now.filter(|_| self.effects & effect::SLIDE != 0) {
+            Some(now) => {
+                let left = area.size.width * effects::slid(now, room.width / self.unit);
+                let first = Bounds::new(area.origin - point(left, px(0.)), area.size);
+                paint(first, image.clone());
+                let next = first.origin + point(area.size.width, px(0.));
+                paint(Bounds::new(next, area.size), image);
+            }
+            None => paint(area, image),
+        }
     }
 }
 
@@ -753,7 +850,7 @@ impl Element for RowElement {
                     let color = self.style.palette.warning;
                     window.paint_svg(area, path, None, turn, color, cx).ok();
                 }
-                Kind_::Emote(emote) => {
+                Kind_::Emote(emote, effects) => {
                     let height = (f32::from(piece.height) * scale).ceil() as u32;
                     let mut images = self.images.borrow_mut();
                     let Some(picture) = images.get(emote, height) else {
@@ -767,7 +864,14 @@ impl Element for RowElement {
                         Animation::Never => false,
                     };
                     let frame = if moves { picture.frame_at(images.now()) } else { 0 };
-                    animated |= moves && picture.animated();
+                    animated |= moves && (picture.animated() || effects::moves(*effects));
+                    if *effects != 0 {
+                        let now = moves.then(|| images.now());
+                        let unit = self.style.emote_height / 32.;
+                        let drawn = Drawn { area, unit, effects: *effects, frame, now };
+                        drawn.paint(emote, &picture, &mut images, window);
+                        continue;
+                    }
                     let image = picture.image.clone();
                     window.paint_image(area, area, Corners::default(), image, frame, false).ok();
                 }
@@ -858,6 +962,18 @@ impl RowElement {
 mod tests {
     use super::*;
     use chat_core::message::User;
+
+    #[test]
+    fn effects_are_named_with_their_emote() {
+        let effect = |name: &str, effects| {
+            let emote = Emote::new(chat_core::Provider::Ffz, name, name, "", "");
+            Token::Emote(Arc::new(Emote { effects, ..emote }))
+        };
+        let kappa = Emote::twitch("25", "Kappa");
+        let after = [effect("ffzX", 2), effect("ffzW", 8), effect("ffzX", 2), effect("LUL", 0)];
+        assert_eq!(effects_on(&kappa, &after), (10, "Kappa ffzX ffzW · Twitch".into()));
+        assert_eq!(effects_on(&kappa, &after[3..]), (0, "Kappa · Twitch".into()));
+    }
 
     #[test]
     fn finds_words() {

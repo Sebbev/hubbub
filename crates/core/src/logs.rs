@@ -367,7 +367,7 @@ pub fn history(
         });
         let tokens = tokenize(&text, &[], |word| match d.emotes.get(word) {
             Some(id) => Some(Arc::new(Emote::twitch(id, word))),
-            None => lookup(word),
+            None => lookup(word).filter(|e| e.works_for(&user.login)),
         });
         let message = Message {
             id: row.get(0)?,

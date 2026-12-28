@@ -1,5 +1,6 @@
 //! Decoded emotes, capped in memory. Only what is painted is ever requested.
 
+use crate::effects::{Look, bake};
 use chat_core::{Command, Emote, badges::BadgeArt, cache::CappedCache, images::Decoded};
 use gpui::RenderImage;
 use image::{Delay, Frame};
@@ -34,8 +35,13 @@ enum Slot {
     Failed { at: u64 },
 }
 
+/// The emote, which frame of it, what was done to it, and its shape in percent.
+type Change = (String, usize, Look, u32);
+
 pub struct ImageStore {
     cache: CappedCache<String, Slot>,
+    /// Frames that an effect changed, and how much larger that made them.
+    changed: CappedCache<Change, (Arc<RenderImage>, [f32; 2])>,
     /// Width divided by height, once known. Kept after the picture is dropped.
     aspects: HashMap<String, f32>,
     /// Goes up when an aspect turned out different from what rows assumed.
@@ -50,6 +56,7 @@ impl ImageStore {
     pub fn new(cap_mb: usize, send: Rc<dyn Fn(Command)>) -> Self {
         Self {
             cache: CappedCache::new(cap_mb << 20),
+            changed: CappedCache::new(16 << 20),
             aspects: HashMap::new(),
             aspect_revision: 0,
             height: 0,
@@ -67,7 +74,7 @@ impl ImageStore {
     }
 
     pub fn megabytes(&self) -> f64 {
-        self.cache.bytes() as f64 / (1 << 20) as f64
+        (self.cache.bytes() + self.changed.bytes()) as f64 / (1 << 20) as f64
     }
 
     pub fn count(&self) -> usize {
@@ -100,6 +107,7 @@ impl ImageStore {
             // Sharper pictures are needed (larger text or a denser display).
             self.height = height;
             self.cache.clear();
+            self.changed.clear();
         }
         let now = self.now();
         match self.cache.get(&key.to_owned(), now) {
@@ -111,6 +119,33 @@ impl ImageStore {
         self.cache.insert(key.to_owned(), Slot::Loading, 0, now);
         (self.send)(Command::LoadImage { key: key.into(), url: url.into(), height: self.height });
         None
+    }
+
+    /// One frame of an emote with an effect that needs other pixels. `shape` is
+    /// its width divided by its height as it is drawn.
+    pub fn changed(
+        &mut self,
+        emote: &Emote,
+        picture: &Picture,
+        frame: usize,
+        look: Look,
+        shape: f32,
+    ) -> (Arc<RenderImage>, [f32; 2]) {
+        let percent = (shape * 100.).round() as u32;
+        let (key, now) = ((emote.url_2x.clone(), frame, look, percent), self.now());
+        if let Some(done) = self.changed.get(&key, now) {
+            return done.clone();
+        }
+        let size = picture.image.size(frame);
+        let size = (size.width.0 as u32, size.height.0 as u32);
+        let pixels = picture.image.as_bytes(frame).unwrap_or_default();
+        let stretch = shape * size.1 as f32 / size.0 as f32;
+        let (image, larger) = bake(pixels, size, look, stretch);
+        let bytes = image.as_raw().len();
+        let image = Arc::new(RenderImage::new(vec![Frame::new(image)]));
+        self.changed.insert(key, (image.clone(), larger), bytes, now);
+        self.changed.trim(now.saturating_sub(VISIBLE_MS));
+        (image, larger)
     }
 
     pub fn loaded(&mut self, key: String, height: u32, result: anyhow::Result<Decoded>) {

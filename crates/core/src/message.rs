@@ -84,6 +84,16 @@ pub fn tokenize(
     lookup: impl Fn(&str) -> Option<Arc<Emote>>,
 ) -> Vec<Token> {
     let mut tokens = Vec::new();
+    add_tokens(&mut tokens, raw, ranges, lookup);
+    tokens
+}
+
+fn add_tokens(
+    tokens: &mut Vec<Token>,
+    raw: &str,
+    ranges: &[EmoteRange],
+    lookup: impl Fn(&str) -> Option<Arc<Emote>>,
+) {
     let mut char_ix = 0;
     for word in raw.split(' ') {
         let start = char_ix;
@@ -91,9 +101,11 @@ pub fn tokenize(
         if word.is_empty() {
             continue;
         }
+        // An effect is just a word without an emote to change.
+        let after_emote = matches!(tokens.last(), Some(Token::Emote(_)));
         let token = if let Some(range) = ranges.iter().find(|r| r.start == start) {
             Token::Emote(Arc::new(Emote::twitch(&range.id, word)))
-        } else if let Some(emote) = lookup(word) {
+        } else if let Some(emote) = lookup(word).filter(|e| e.effects == 0 || after_emote) {
             Token::Emote(emote)
         } else if word.starts_with("https://") || word.starts_with("http://") {
             Token::Link(word.to_owned())
@@ -109,25 +121,24 @@ pub fn tokenize(
         };
         tokens.push(token);
     }
-    tokens
 }
 
 /// Turns words that are now known emotes into emotes, for messages that
 /// arrived before the emote lists. Returns whether anything changed.
-pub fn apply_emotes(tokens: &mut Vec<Token>, index: &crate::EmoteIndex) -> bool {
+pub fn apply_emotes(tokens: &mut Vec<Token>, login: &str, index: &crate::EmoteIndex) -> bool {
     let known =
         |t: &Token| matches!(t, Token::Text(s) if s.split(' ').any(|w| index.get(w).is_some()));
     if !tokens.iter().any(known) {
         return false;
     }
     let old = std::mem::take(tokens);
-    for token in old {
+    for token in &old {
         match token {
-            Token::Text(text) => tokens.extend(tokenize(&text, &[], |w| index.get(w))),
-            other => tokens.push(other),
+            Token::Text(text) => add_tokens(tokens, text, &[], |w| index.get_for(w, login)),
+            other => tokens.push(other.clone()),
         }
     }
-    true
+    *tokens != old
 }
 
 fn mention(word: &str) -> Option<&str> {
@@ -170,7 +181,36 @@ mod tests {
         // The same text, tokenized before the emote list arrived.
         let mut late = tokenize("hi catJAM there", &[], |_| None);
         assert_eq!(late.len(), 1);
-        assert!(apply_emotes(&mut late, &index) && !apply_emotes(&mut late, &index));
+        assert!(apply_emotes(&mut late, "ann", &index) && !apply_emotes(&mut late, "ann", &index));
         assert!(matches!(&late[1], Token::Emote(_)) && late.len() == 3);
+    }
+
+    #[test]
+    fn effects_need_an_emote_before_them() {
+        let mut index = index();
+        let mut wide = Emote::new(Provider::Ffz, "2", "ffzW", "u", "u");
+        wide.effects = 8;
+        let mut spin = Emote { name: "ffzSpin".into(), effects: 128, ..wide.clone() };
+        spin.only_for = Some(Arc::new(["ann".to_owned()].into()));
+        index.insert(wide);
+        index.insert(spin);
+        let text = "ffzW hi ffzW catJAM ffzW ffzSpin ffzW";
+        let count = |tokens: &[Token]| {
+            tokens.iter().filter(|t| matches!(t, Token::Emote(e) if e.effects != 0)).count()
+        };
+        let tokens = tokenize(text, &[], |w| index.get_for(w, "ann"));
+        assert_eq!(tokens[0], Token::Text("ffzW hi ffzW".into()));
+        assert_eq!((tokens.len(), count(&tokens)), (5, 3));
+        // It doesn't work for everyone, and stops the ones after it.
+        let tokens = tokenize(text, &[], |w| index.get_for(w, "bob"));
+        assert_eq!(count(&tokens), 1);
+        assert_eq!(tokens[3], Token::Text("ffzSpin ffzW".into()));
+
+        // The emote was there before the effects were known.
+        let emote = Token::Emote(Arc::new(Emote::twitch("25", "Kappa")));
+        let mut late = vec![emote, Token::Text("ffzW hi ffzW".into())];
+        assert!(apply_emotes(&mut late, "ann", &index));
+        assert_eq!((late.len(), count(&late)), (3, 1));
+        assert!(!apply_emotes(&mut late, "ann", &index), "nothing is left to change");
     }
 }

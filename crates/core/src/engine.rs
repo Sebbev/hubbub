@@ -787,7 +787,8 @@ impl State {
                 let mut message = line.to_message();
                 let channel = &self.channels[&name];
                 message.tokens = tokenize(&message.text, &line.emote_ranges(), |word| {
-                    channel.emotes.get(word).or_else(|| self.global.get(word))
+                    let emote = channel.emotes.get(word).or_else(|| self.global.get(word));
+                    emote.filter(|e| e.works_for(&message.user.login))
                 });
                 let own = self
                     .helix

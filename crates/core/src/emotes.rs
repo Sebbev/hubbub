@@ -26,6 +26,25 @@ impl Provider {
     }
 }
 
+/// What FrankerFaceZ's effects do to the emote before them. They can be combined.
+pub mod effect {
+    pub const FLIP_X: u32 = 1 << 1;
+    pub const FLIP_Y: u32 = 1 << 2;
+    pub const GROW_X: u32 = 1 << 3;
+    pub const SLIDE: u32 = 1 << 4;
+    pub const APPEAR: u32 = 1 << 5;
+    pub const LEAVE: u32 = 1 << 6;
+    pub const ROTATE: u32 = 1 << 7;
+    pub const RAINBOW: u32 = 1 << 11;
+    pub const HYPER_RED: u32 = 1 << 12;
+    pub const SHAKE: u32 = 1 << 13;
+    pub const CURSED: u32 = 1 << 14;
+    pub const JAM: u32 = 1 << 15;
+    pub const BOUNCE: u32 = 1 << 16;
+    /// All of the above.
+    pub const KNOWN: u32 = 0x1_f8fe;
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Emote {
     pub provider: Provider,
@@ -36,6 +55,10 @@ pub struct Emote {
     pub url_4x: String,
     /// Drawn on top of the previous emote (7TV).
     pub zero_width: bool,
+    /// If not 0, this is no picture but changes the emote before it, see [`effect`].
+    pub effects: u32,
+    /// The logins of the only ones it works for.
+    pub only_for: Option<Arc<HashSet<String>>>,
     /// Width and height, when the provider says; only the ratio matters.
     pub size: Option<(u32, u32)>,
 }
@@ -49,8 +72,14 @@ impl Emote {
             url_2x: url_2x.into(),
             url_4x: url_4x.into(),
             zero_width: false,
+            effects: 0,
+            only_for: None,
             size: None,
         }
+    }
+
+    pub fn works_for(&self, login: &str) -> bool {
+        self.only_for.as_ref().is_none_or(|logins| logins.contains(login))
     }
 
     pub fn twitch(id: &str, name: &str) -> Self {
@@ -96,6 +125,11 @@ impl EmoteIndex {
 
     pub fn get(&self, word: &str) -> Option<Arc<Emote>> {
         self.by_name.get(word).cloned()
+    }
+
+    /// Like [`Self::get`], for a word that someone wrote.
+    pub fn get_for(&self, word: &str, login: &str) -> Option<Arc<Emote>> {
+        self.get(word).filter(|emote| emote.works_for(login))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Arc<Emote>> {
@@ -197,12 +231,24 @@ fn parse_ffz(json: &Value) -> Vec<Emote> {
     let Some(sets) = json["sets"].as_object() else {
         return Vec::new();
     };
+    // Some sets are only for those who support FFZ.
+    let supporters = |id: &str| {
+        let logins = json["users"][id].as_array()?.iter().filter_map(Value::as_str);
+        Some(Arc::new(logins.map(str::to_owned).collect::<HashSet<_>>()))
+    };
     sets.iter()
-        .filter(|(id, _)| defaults.as_ref().is_none_or(|d| d.contains(id)))
-        .flat_map(|(_, set)| set["emoticons"].as_array().into_iter().flatten())
-        // Modifier "emotes" are effects for the previous emote, not pictures.
-        .filter(|e| e["modifier"] != Value::Bool(true))
-        .filter_map(|e| {
+        .filter_map(|(id, set)| {
+            let everyone = defaults.as_ref().is_none_or(|d| d.contains(id));
+            let only_for = if everyone { None } else { Some(supporters(id)?) };
+            Some(set["emoticons"].as_array()?.iter().map(move |e| (e, only_for.clone())))
+        })
+        .flatten()
+        .filter_map(|(e, only_for)| {
+            let flags = e["modifier_flags"].as_u64().unwrap_or(0) as u32;
+            let effects = if e["modifier"] == true { flags & effect::KNOWN } else { 0 };
+            if e["modifier"] == true && effects == 0 {
+                return None;
+            }
             let animated = e["animated"].is_object();
             let urls = if animated { &e["animated"] } else { &e["urls"] };
             let url = |keys: [&str; 3]| {
@@ -213,6 +259,8 @@ fn parse_ffz(json: &Value) -> Vec<Emote> {
             let (url_2x, url_4x) = (url(["2", "1", "4"])?, url(["4", "2", "1"])?);
             let mut emote = Emote::new(Provider::Ffz, &id, text(e, "name")?, &url_2x, &url_4x);
             emote.size = size(e);
+            emote.effects = effects;
+            emote.only_for = only_for;
             Some(emote)
         })
         .collect()
@@ -256,16 +304,23 @@ mod tests {
         assert_eq!(bttv[1].url_2x, "https://cdn.betterttv.net/emote/b/2x.webp");
         assert_eq!(parse_bttv(&json!([{"id": "a", "code": ":tf:"}])).len(), 1);
 
-        let ffz = parse_ffz(&json!({"default_sets": [3], "sets": {
+        let ffz = parse_ffz(&json!({"default_sets": [3], "users": {"5": ["ann"]}, "sets": {
             "3": {"emoticons": [
                 {"id": 9, "name": "Still", "urls": {"1": "u1"}},
                 {"id": 10, "name": "Moves", "urls": {"1": "s"}, "animated": {"1": "a1", "2": "a2"}},
-                {"id": 11, "name": "ffzW", "modifier": true, "urls": {"1": "u"}}
+                {"id": 11, "name": "ffzW", "modifier": true, "modifier_flags": 9,
+                    "urls": {"1": "u"}},
+                {"id": 13, "name": "Unknown", "modifier": true, "urls": {"1": "u"}}
             ]},
+            "5": {"emoticons": [{"id": 14, "name": "ffzSpin", "modifier": true,
+                "modifier_flags": 129, "urls": {"1": "u"}}]},
             "4": {"emoticons": [{"id": 12, "name": "NotGlobal", "urls": {"1": "u"}}]}
         }}));
         let names: Vec<_> = ffz.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, ["Still", "Moves"]);
+        assert_eq!(names, ["Still", "Moves", "ffzW", "ffzSpin"]);
+        let effects: Vec<_> = ffz.iter().map(|e| e.effects).collect();
+        assert_eq!(effects, [0, 0, effect::GROW_X, effect::ROTATE]);
+        assert!(ffz[2].works_for("bob") && !ffz[3].works_for("bob") && ffz[3].works_for("ann"));
         assert_eq!((ffz[0].url_2x.as_str(), ffz[1].url_2x.as_str()), ("u1", "a2.webp"));
 
         let seven = parse_7tv(&json!({"emote_set": {"emotes": [

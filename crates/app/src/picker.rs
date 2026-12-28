@@ -39,6 +39,8 @@ pub enum PickerEvent {
 /// Everything that can be sent in one chat.
 struct Sources<'a> {
     index: &'a EmoteIndex,
+    /// The login of the user.
+    me: &'a str,
     /// Only for followers of this channel.
     followers: &'a [Arc<Emote>],
     sets: &'a [EmoteSet],
@@ -77,7 +79,9 @@ impl Sources<'_> {
         let own = |emote: &Emote| self.index.is_own(&emote.name);
         for (only_here, suffix) in [(true, "only in this chat"), (false, "in every chat")] {
             for provider in [Provider::SevenTv, Provider::Bttv, Provider::Ffz] {
-                let fits = |e: &&Arc<Emote>| e.provider == provider && own(e) == only_here;
+                let fits = |e: &&Arc<Emote>| {
+                    e.provider == provider && own(e) == only_here && e.works_for(self.me)
+                };
                 let emotes = self.index.iter().filter(fits).cloned().collect();
                 groups.push((provider, format!("{}, {suffix}", provider.label()), emotes));
             }
@@ -225,6 +229,7 @@ impl EmotePicker {
         let (hub, channel) = (self.hub.read(cx), self.channel.read(cx));
         let sources = Sources {
             index: &channel.emotes,
+            me: hub.account().map_or("", |a| a.login.as_str()),
             followers: &channel.follower_emotes,
             sets: &hub.emote_sets,
             here: channel.id.as_deref(),
@@ -319,6 +324,9 @@ impl Render for EmotePicker {
             range.map(line).collect()
         });
         let about = match &self.pointed {
+            Some(emote) if emote.effects != 0 => {
+                format!("{}, {}, changes the one before", emote.name, emote.provider.label())
+            }
             Some(emote) if emote.zero_width => {
                 format!("{}, {}, goes on top of the one before", emote.name, emote.provider.label())
             }
@@ -389,6 +397,7 @@ mod tests {
             let recent: Vec<_> = recent.iter().map(|r| r.to_string()).collect();
             let sources = Sources {
                 index: &index,
+                me: "ann",
                 followers: &followers,
                 sets: &sets,
                 here: Some("1"),

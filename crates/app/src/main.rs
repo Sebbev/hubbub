@@ -3,6 +3,7 @@
 mod card;
 mod commands;
 mod complete;
+mod effects;
 mod hub;
 mod images;
 #[cfg(windows)]

@@ -603,7 +603,7 @@ impl ChatPane {
             return;
         }
         let label = match hit {
-            Some(Hit::Emote(e)) => Some(format!("{} · {}", e.name, e.provider.label())),
+            Some(Hit::Emote(label)) => Some(label),
             Some(Hit::Badge(title)) => Some(title),
             Some(Hit::Note(note)) => Some(note),
             Some(Hit::Link(url)) => Some(url),
@@ -848,7 +848,8 @@ impl ChatPane {
         let input = self.input.read(cx);
         let (text, cursor) = (input.value(), input.cursor());
         let (hub, channel) = (self.hub.read(cx), self.channel.read(cx));
-        let emotes = channel.emotes.iter();
+        let me = hub.account().map_or("", |a| a.login.as_str());
+        let emotes = channel.emotes.iter().filter(|e| e.works_for(me));
         let emotes = emotes.chain(&channel.follower_emotes).chain(&hub.user_emotes);
         let allowed = |who| match who {
             Who::Anyone => true,

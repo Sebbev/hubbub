@@ -17,7 +17,7 @@ use tokio::{
 use tokio_tungstenite::tungstenite::Message as Ws;
 
 /// Emotes are real ones, so pictures load from the providers.
-const LINES: [&str; 14] = [
+const LINES: [&str; 17] = [
     "that was so clean Kappa",
     "KEKW KEKW KEKW",
     "@me did you see that play?",
@@ -32,8 +32,13 @@ const LINES: [&str; 14] = [
     "can we get some hype in the chat? let's go, let's go, let's go, this is the last round!",
     "åh vad roligt, hej från Sverige",
     "PepeLaugh he doesn't know",
+    "Kappa ffzW PepeLaugh ffzX PepeLaugh ffzY PepeLaugh ffzCursed",
+    "PepeLaugh ffzHyper PepeLaugh ffzRainbow PepeLaugh ffzBounce PepeLaugh ffzJam catJAM ffzW ffzRainbow",
+    "PepeLaugh ffzSlide PepeLaugh ffzLeave PepeLaugh ffzArrive PepeLaugh ffzSpin catJAM ffzSpin PepeLaugh",
 ];
-const PEOPLE: [&str; 12] = [
+/// FFZ lets this one use all of its effects, so it writes all lines with them.
+const BOT: usize = 12;
+const PEOPLE: [&str; 13] = [
     "NightOwl",
     "pixel_pia",
     "MrBiscuit",
@@ -46,6 +51,7 @@ const PEOPLE: [&str; 12] = [
     "vip_viktor",
     "GrumpyCat99",
     "ZeroPing",
+    "Nightbot",
 ];
 
 #[tokio::main]
@@ -183,7 +189,9 @@ async fn irc(stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
                 if channels.is_empty() { continue }
                 id += 1;
                 let channel = channels[rng.below(channels.len())].clone();
-                let line = chat_line(&channel, id, rng.below(PEOPLE.len()), LINES[rng.below(LINES.len())]);
+                let text = LINES[rng.below(LINES.len())];
+                let who = if text.contains("ffz") { BOT } else { rng.below(BOT) };
+                let line = chat_line(&channel, id, who, text);
                 ws.send(Ws::text(line)).await.ok();
             }
         }
