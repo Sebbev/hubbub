@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Article from '#lib/Article.svelte';
+	import Email from '#lib/Email.svelte';
 	import Seo from '#lib/Seo.svelte';
 </script>
 
@@ -89,5 +90,10 @@
 		We also count when someone presses "Get it", a download or a link to GitHub, and when they try
 		the example chat: its speed, its theme and that a message was sent. What you write there never
 		leaves the page.
+	</p>
+
+	<h2>Questions</h2>
+	<p>
+		Write to <Email />. We then get your email address and what you write.
 	</p>
 </Article>

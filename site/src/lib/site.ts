@@ -9,6 +9,9 @@ export const listed = origin === home;
 /** Where the code is. */
 export const code = 'https://github.com/Sebbev/hubbub';
 
+/** Where people can write to us. */
+export const support = 'support@hubbub.chat';
+
 /** The newest release. A workflow changes this when one is published, so keep it on one line. */
 export const version = '0.6.0';
 
@@ -35,5 +38,6 @@ export const pages = [
 	{ path: '/twitch-mod-commands/', name: 'Twitch mod commands' },
 	{ path: '/twitch-moderation-shortcuts/', name: 'Moderation shortcuts' },
 	{ path: '/chatterino-alternative/', name: 'Hubbub, Chatterino and Chatty' },
+	{ path: '/support/', name: 'Support' },
 	{ path: '/privacy/', name: 'Privacy' }
 ];
