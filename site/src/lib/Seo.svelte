@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { code, downloads, listed, origin } from '#lib/site.js';
+	import { code, downloads, listed, origin, version } from '#lib/site.js';
 
 	type Props = { title: string; description: string; app?: boolean };
 	let { title, description, app = false }: Props = $props();
@@ -17,6 +17,7 @@
 				description,
 				applicationCategory: 'CommunicationApplication',
 				operatingSystem: downloads.mac ? 'Windows, macOS' : 'Windows',
+				softwareVersion: version,
 				url,
 				image: `${origin}/og.png`,
 				sameAs: code,

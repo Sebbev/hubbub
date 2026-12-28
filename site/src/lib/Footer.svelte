@@ -12,43 +12,48 @@
 		<div>
 			{#if out}
 				<h2>Get Hubbub</h2>
-				<div class="buttons">
-					{#if downloads.windows}<a
-							class="button"
-							href={downloads.windows}
-							onclick={() => track('download', { system: 'windows' })}
-						>
-							Download for Windows
-						</a>{/if}
-					{#if downloads.mac}<a
-							class="button"
-							href={downloads.mac}
-							onclick={() => track('download', { system: 'mac' })}
-						>
-							Download for Mac
-						</a>{/if}
-					{#if downloads.linux}<a
-							class="button"
-							href={downloads.linux}
-							onclick={() => track('download', { system: 'linux' })}
-						>
-							Download for Linux
-						</a>{/if}
+				<div class="downloads">
+					{#if downloads.windows}
+						<div>
+							<a
+								class="button"
+								href={downloads.windows}
+								onclick={() => track('download', { system: 'windows' })}
+							>
+								Download for Windows
+							</a>
+							<p>For Windows 10 (version 1809) or newer, 64-bit.</p>
+							<p>
+								Windows may warn that it doesn't know the installer. Choose More info, then Run
+								anyway.
+							</p>
+						</div>
+					{/if}
+					{#if downloads.mac}
+						<div>
+							<a
+								class="button"
+								href={downloads.mac}
+								onclick={() => track('download', { system: 'mac' })}
+							>
+								Download for Mac
+							</a>
+							<p>For Macs with an Apple chip (M1 or newer) and macOS 12 or newer.</p>
+							<p>It doesn't run on Intel Macs.</p>
+						</div>
+					{/if}
+					{#if downloads.linux}
+						<div>
+							<a
+								class="button"
+								href={downloads.linux}
+								onclick={() => track('download', { system: 'linux' })}
+							>
+								Download for Linux
+							</a>
+						</div>
+					{/if}
 				</div>
-				{#if downloads.windows}
-					<p>
-						For 64-bit Windows 10 and newer. Windows may warn that it doesn't know the installer.
-						Choose More info, then Run anyway.
-					</p>
-				{/if}
-				{#if downloads.mac}
-					<p>
-						For Macs with an Apple chip (M1 or newer) and macOS 12 or newer. It doesn't run on Intel
-						Macs.
-					</p>
-				{:else}
-					<p>A Mac version is on its way.</p>
-				{/if}
 				{#if !downloads.linux}
 					<p>Linux will probably follow at some point.</p>
 				{/if}
@@ -93,15 +98,19 @@
 		margin-bottom: 1rem;
 	}
 
-	.buttons {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.8rem;
-		margin-bottom: 1rem;
+	.downloads {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 24rem));
+		gap: 1.8rem 3rem;
+		margin-bottom: 1.8rem;
 	}
 
-	.buttons ~ p + p {
-		margin-top: 0.6rem;
+	.downloads .button {
+		margin-bottom: 0.9rem;
+	}
+
+	.downloads p + p {
+		margin-top: 0.4rem;
 	}
 
 	.small {

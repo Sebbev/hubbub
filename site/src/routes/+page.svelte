@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ChatDemo from '#lib/ChatDemo.svelte';
 	import Seo from '#lib/Seo.svelte';
-	import { downloads, systems } from '#lib/site.js';
+	import { downloads, systems, version } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
 	const asked = [
@@ -74,36 +74,41 @@
 				{#if downloads.windows && downloads.mac}
 					<!-- One of these shows. The script in app.html picks which. -->
 					<div class="offers">
-						<div class="any">
-							<a class="button" href="#get" onclick={() => track('get-it', { from: 'intro' })}>
-								Get it for {systems}
-							</a>
-							<p>For Windows 10 or newer, and Macs with an Apple chip.</p>
-						</div>
-						<div class="windows">
-							<a
-								class="button"
-								href={downloads.windows}
-								onclick={() => track('download', { system: 'windows', from: 'intro' })}
-							>
-								Get it for Windows
-							</a>
-							<p>
-								<a href="#get">Also for Mac</a>. If Windows warns about the installer,
-								<a href="#get">do this</a>.
-							</p>
-						</div>
-						<div class="mac">
-							<a
-								class="button"
-								href={downloads.mac}
-								onclick={() => track('download', { system: 'mac', from: 'intro' })}
-							>
-								Get it for Mac
-							</a>
-							<p>For Apple chips, M1 or newer. <a href="#get">Also for Windows</a>.</p>
-						</div>
+						<a class="button any" href="#get" onclick={() => track('get-it', { from: 'intro' })}>
+							<svg viewBox="0 0 24 24" aria-hidden="true">
+								<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
+							</svg>
+							<span>Download Hubbub <small>{version} for {systems}</small></span>
+						</a>
+						<a
+							class="button windows"
+							href={downloads.windows}
+							onclick={() => track('download', { system: 'windows', from: 'intro' })}
+						>
+							<svg viewBox="0 0 24 24" aria-hidden="true">
+								<path
+									d="M2 2h9.5v9.5H2zM12.5 2H22v9.5h-9.5zM2 12.5h9.5V22H2zM12.5 12.5H22V22h-9.5z"
+								/>
+							</svg>
+							<span>Download Hubbub <small>{version} for Windows</small></span>
+						</a>
+						<a
+							class="button mac"
+							href={downloads.mac}
+							onclick={() => track('download', { system: 'mac', from: 'intro' })}
+						>
+							<svg viewBox="0 0 24 24" aria-hidden="true">
+								<path
+									d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"
+								/>
+							</svg>
+							<span>Download Hubbub <small>{version} for Mac with Apple chip</small></span>
+						</a>
 					</div>
+					<p class="more">
+						<a href="#get" onclick={() => track('get-it', { from: 'more' })}>More downloads</a>
+						<a class="windows" href="#get">Windows warns you?</a>
+					</p>
 				{/if}
 			</div>
 		</div>
@@ -233,15 +238,39 @@
 	}
 	.offers {
 		display: grid;
+		justify-items: start;
 		margin-top: 1.2rem;
 	}
-	/* On top of each other, so the page is as tall whichever one shows. */
-	.offers > div {
+	/* On top of each other, so nothing moves whichever one shows. */
+	.offers .button {
+		display: flex;
 		grid-area: 1 / 1;
+		align-items: center;
+		gap: 0.9rem;
+		padding-block: 0.7rem;
+		font-size: 1.12rem;
+		line-height: 1.3;
 	}
-	.offers p {
-		margin-top: 0.7rem;
-		font-size: 0.92rem;
+	.offers svg {
+		flex: none;
+		width: 1.7rem;
+		fill: currentColor;
+	}
+	.offers small {
+		display: block;
+		font-size: 0.85rem;
+		font-weight: 400;
+	}
+	.intro .more {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0 1.5rem;
+		margin-top: 0.3rem;
+		font-size: 1rem;
+	}
+	/* Room for a finger. */
+	.more a {
+		padding-block: 0.65rem;
 	}
 	.windows,
 	.mac,

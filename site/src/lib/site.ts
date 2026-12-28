@@ -9,6 +9,9 @@ export const listed = origin === home;
 /** Where the code is. */
 export const code = 'https://github.com/Sebbev/hubbub';
 
+/** The newest release. Change it here with every release. */
+export const version = '0.4.0';
+
 /** Put the address of each installer here once it is published. These always give the newest. */
 export const downloads: {
 	windows: string | null;
