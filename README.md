@@ -5,10 +5,14 @@
 A native chat app for Twitch, for viewers, moderators and streamers. Written in Rust with
 [GPUI](https://www.gpui.rs), for Windows and macOS. More at [hubbub.chat](https://hubbub.chat).
 
+Use it as just a chat, or open the stream beside it when you want to.
+
 ![Two chats side by side, with one message picked and the keys that act on it](site/src/lib/assets/target.png)
 
 - **Chat:** tabs, split views and windows you drag into place, with emotes from Twitch, BetterTTV, FrankerFaceZ and 7TV.
   An emote picker, mentions you can answer from one place, search, saved logs, your own commands, and a list of who is live.
+- **Watch, if you like:** Twitch's own player, beside the chats or, on Windows, in a window of its own.
+  Nothing plays until you open it.
 - **Moderate:** pick a message and time out, ban, remove or undo with single keys. AutoMod holds
   and unban requests from all your channels are in one queue. Write private notes about people,
   saved on your own computer.
