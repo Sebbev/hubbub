@@ -10,7 +10,7 @@ use crate::{
     row::{Hit, Row, RowElement, RowEvents},
     select::{DRAG, Drawn, Place, Selection, place_at},
     ui::{self, Dragged, Look, What},
-    windows,
+    windows::{self, Flight},
 };
 use chat_core::{
     Command,
@@ -107,6 +107,8 @@ pub struct ChatPane {
     card: Option<Entity<UserCard>>,
     /// Where the popup was dragged to. The next one opens there too.
     card_at: Option<Point<Pixels>>,
+    /// The user popup is dragged outside the window.
+    flight: Option<Rc<Flight>>,
     /// The window this is in.
     pub window: AnyWindowHandle,
     menu: Option<(Point<Pixels>, Rc<Row>)>,
@@ -217,6 +219,7 @@ impl ChatPane {
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.stop_gliding(cx);
+                    this.flight = None;
                 }
             }),
             cx.subscribe(&hub, |this, _, event, cx| {
@@ -257,6 +260,7 @@ impl ChatPane {
             target_focus: cx.focus_handle(),
             card: None,
             card_at: None,
+            flight: None,
             window: window.window_handle(),
             menu: None,
             hover: None,
@@ -433,7 +437,29 @@ impl ChatPane {
         });
     }
 
+    /// Takes the popup along that has its own window already. Back in this one it
+    /// is a popup again.
+    fn fly(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(flight) = &self.flight else { return };
+        if !Bounds::new(Point::default(), window.viewport_size()).contains(&at) {
+            return flight.follow(cx);
+        }
+        flight.take_back(cx);
+        let (card, held) = (flight.card.clone(), flight.held);
+        card.update(cx, |card, cx| card.moved_in(at, held, cx));
+        (self.card, self.card_at) = (Some(card), Some(at - held));
+        self.flight = None;
+        cx.notify();
+    }
+
     fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.flight.is_some() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                return self.fly(event.position, window, cx);
+            }
+            // Something else got to know that the button was let go.
+            self.flight = None;
+        }
         if let Some(glide) = &mut self.glide {
             glide.now = event.position;
         }
@@ -640,7 +666,14 @@ impl ChatPane {
                 CardEvent::Close => this.card = None,
                 CardEvent::Leave(at) => {
                     (this.card, this.card_at) = (None, None);
-                    windows::open_card(card, this.window, *at, cx);
+                    windows::open_card(card, this.window, *at, None, cx);
+                }
+                CardEvent::Carry(held) => {
+                    this.card = None;
+                    let at = this.card_at.take().unwrap_or_default();
+                    let flight = Flight::new(card.clone(), *held);
+                    this.flight = Some(flight.clone());
+                    windows::open_card(card, this.window, at, Some(flight), cx);
                 }
             }
             cx.notify();
@@ -1465,7 +1498,13 @@ impl ChatPane {
                 }
                 released
                     .update(cx, |pane, cx| match event.button {
-                        MouseButton::Left => pane.released(window, cx),
+                        MouseButton::Left => {
+                            pane.fly(event.position, window, cx);
+                            if let Some(flight) = pane.flight.take() {
+                                flight.land(true, cx);
+                            }
+                            pane.released(window, cx);
+                        }
                         MouseButton::Middle => {
                             // Held and moved, or clicked and still going.
                             if pane.glide.as_ref().is_some_and(|g| g.holding && g.step() != px(0.))

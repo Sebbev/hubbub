@@ -1,7 +1,6 @@
 //! The main window: tabs of chats side by side, plus panels and dialogs.
 
 use crate::{
-    ghost,
     hub::{Carried, Hub, HubEvent},
     keys::*,
     live::LivePanel,
@@ -24,7 +23,7 @@ use gpui::{
     AnyElement, App, AppContext, Bounds, Context, DispatchPhase, DragMoveEvent, Entity, EntityId,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseUpEvent,
     ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, deferred, div, point, prelude::FluentBuilder, px, size,
+    Subscription, Task, Window, deferred, div, prelude::FluentBuilder, px, size,
 };
 use gpui_component::{
     TitleBar,
@@ -160,7 +159,9 @@ impl Workspace {
             cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
                 HubEvent::Show(channel) => this.show(channel, window, cx),
                 HubEvent::Incoming(chat) => this.incoming(chat.clone(), window, cx),
-                HubEvent::Dock(channel) => this.dock(channel, window, cx),
+                HubEvent::Dock(channel) => {
+                    this.dock(&[vec![channel.clone()]], window, cx);
+                }
                 _ => {}
             }),
             cx.observe_window_activation(window, |this, window, cx| {
@@ -168,7 +169,6 @@ impl Workspace {
                 // Whatever took over also got the mouse button.
                 if !window.is_window_active() {
                     this.leaving = None;
-                    ghost::hide(cx);
                     this.settle(false, window, cx);
                 }
             }),
@@ -586,20 +586,27 @@ impl Workspace {
         self.set_landing(over, cx);
     }
 
-    /// Takes back a chat that has its own window.
-    fn dock(&mut self, login: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Takes back chats that have their own windows.
+    fn dock(&mut self, chats: &[Vec<String>], window: &mut Window, cx: &mut Context<Self>) {
         let landing = self.landing.take().filter(|_| self.incoming.is_some());
         let spot = self.spot.take();
         self.incoming = None;
         cx.notify();
         let mut layout = self.layout(cx);
-        if !layout.popouts.iter().any(|l| l == login) {
-            return;
+        let mut columns = Vec::new();
+        for column in chats {
+            let mut panes = Column::new();
+            for login in column.iter().filter(|login| layout.popouts.contains(login)) {
+                panes.extend(self.pane(login, window, cx));
+            }
+            if !panes.is_empty() {
+                columns.push(panes);
+            }
         }
-        let Some(pane) = self.pane(login, window, cx) else { return };
-        self.focused = Some(pane.entity_id());
+        let Some(first) = columns.first().and_then(|column| column.first()) else { return };
+        self.focused = Some(first.entity_id());
         let (at, place) = landing.map_or((None, Place::Tab), |(at, place)| (Some(at), place));
-        self.insert(vec![vec![pane]], place, at);
+        self.insert(columns, place, at);
         if let Some(spot) = spot {
             let own = self.tabs.remove(self.active);
             self.active = spot.min(self.tabs.len());
@@ -607,54 +614,67 @@ impl Workspace {
         }
         // One step, so the chat never disconnects in between.
         layout = Layout { popouts: layout.popouts, ..self.layout(cx) };
-        layout.popouts.retain(|l| l != login);
+        layout.popouts.retain(|l| !chats.iter().flatten().any(|login| login == l));
         let old = self.hub.update(cx, |hub, cx| {
             hub.set_workspace(layout, cx);
-            hub.popouts.remove(login)
+            let logins = chats.iter().flatten();
+            logins.filter_map(|login| hub.popouts.remove(login)).collect::<Vec<_>>()
         });
         self.report(window, cx);
         self.focus_active(window, cx);
         window.activate_window();
         cx.defer(move |cx| {
-            old.map(|old| old.update(cx, |_, window, _| window.remove_window()).ok());
+            for old in old {
+                old.update(cx, |_, window, _| window.remove_window()).ok();
+            }
         });
     }
 
-    /// Gives a chat that was dragged out its window at once, to follow the mouse.
-    fn tear_off(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = self.tabs.iter().flat_map(TabView::panes).find(|p| p.entity_id() == id);
-        let Some(login) = pane.map(|p| p.read(cx).login.clone()) else { return };
+    /// Gives chats that were dragged out their windows at once, to follow the mouse.
+    fn tear_off(&mut self, chats: &[EntityId], window: &mut Window, cx: &mut Context<Self>) {
+        let mut columns = Vec::new();
+        for column in self.tabs.iter().flat_map(|tab| &tab.columns) {
+            let own = column.iter().filter(|p| chats.contains(&p.entity_id()));
+            let own: Vec<_> = own.map(|p| p.read(cx).login.clone()).collect();
+            if !own.is_empty() {
+                columns.push(own);
+            }
+        }
         self.leaving = None;
         self.set_landing(None, cx);
         self.hub.update(cx, |hub, _| {
-            hub.carried = Some(Carried { login, raw: None, back: false });
+            hub.carried = Some(Carried { columns, raw: HashMap::new(), back: false });
         });
-        let at = window.bounds().origin + window.mouse_position();
-        self.pop_out(id, Some(at), window, cx);
+        let mut at = window.bounds().origin + window.mouse_position();
+        for id in chats {
+            self.pop_out(*id, Some(at), window, cx);
+            at += windows::APART;
+        }
         cx.notify();
     }
 
-    /// Takes the chat along that has its own window already. Back in this one it
-    /// can become a tab or a split again.
+    /// Takes the chats along that have their own windows already. Back in this one
+    /// they can become a tab or splits again.
     fn fly(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(login) = self.hub.read(cx).carried.as_ref().map(|c| c.login.clone()) else {
-            return;
-        };
+        let Some(carried) = &self.hub.read(cx).carried else { return };
+        let names: Vec<_> = carried.chats().map(String::as_str).collect();
+        let name = names.join(" + ");
         let back = Bounds::new(Point::default(), window.viewport_size()).contains(&at);
-        let chat = back.then(|| (login, window.bounds().origin + at));
+        let chat = back.then(|| (name, window.bounds().origin + at));
         self.incoming(chat, window, cx);
         windows::carry(back, cx);
     }
 
-    /// Lets go of that chat, here or as the window that it is.
+    /// Lets go of those chats, here or as the windows that they are.
     fn settle(&mut self, dock: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(carried) = self.hub.update(cx, |hub, _| hub.carried.take()) else { return };
         if dock && carried.back {
-            return self.dock(&carried.login, window, cx);
+            return self.dock(&carried.columns, window, cx);
         }
         self.incoming(None, window, cx);
-        mouse::veil(carried.raw, false);
-        let own = self.hub.read(cx).popouts.get(&carried.login).copied();
+        carried.raw.values().for_each(|raw| mouse::veil(Some(*raw), false));
+        let last = carried.chats().last();
+        let own = last.and_then(|login| self.hub.read(cx).popouts.get(login).copied());
         if let Some(own) = own.filter(|_| dock) {
             cx.defer(move |cx| {
                 own.update(cx, |_, window, _| window.activate_window()).ok();
@@ -678,12 +698,11 @@ impl Workspace {
     fn let_go_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chats = self.outside();
         self.leaving = None;
-        ghost::hide(cx);
         let mut at = window.bounds().origin + window.mouse_position();
         for id in chats {
             self.pop_out(id, Some(at), window, cx);
             // The title bars of all of them can be reached.
-            at += point(px(36.), px(36.));
+            at += windows::APART;
         }
         cx.notify();
     }
@@ -1517,7 +1536,6 @@ impl Render for Workspace {
                         let inside = Bounds::new(Point::default(), window.viewport_size());
                         if inside.contains(&event.position) {
                             this.leaving = None;
-                            ghost::hide(cx);
                         } else if this.leaving.is_some() {
                             this.let_go_outside(window, cx);
                         }
@@ -1526,12 +1544,12 @@ impl Render for Workspace {
                 }
             });
         };
-        let leaving = !ghost::FOLLOWS && !self.outside().is_empty() && cx.has_active_drag();
+        let leaving = !mouse::FOLLOWS && !self.outside().is_empty() && cx.has_active_drag();
         let hint = (leaving
             || self.incoming.is_some() && self.landing.is_none() && self.spot.is_none())
         .then(|| {
             let text = match self.outside().len() {
-                0 => "Let go to put this chat in a new tab".to_owned(),
+                0 => "Let go to put it in a new tab".to_owned(),
                 1 => "Let go to give this chat its own window".to_owned(),
                 n => format!("Let go to give these {n} chats their own windows"),
             };
@@ -1595,17 +1613,9 @@ impl Render for Workspace {
                     cx.notify();
                 }
                 let chats = this.outside();
-                if chats.is_empty() {
-                    return ghost::hide(cx);
+                if mouse::FOLLOWS && !chats.is_empty() {
+                    this.tear_off(&chats, window, cx);
                 }
-                if let ([only], true) = (chats.as_slice(), ghost::FOLLOWS) {
-                    return this.tear_off(*only, window, cx);
-                }
-                let panes = this.tabs.iter().flat_map(TabView::panes);
-                let panes = panes.filter(|p| chats.contains(&p.entity_id()));
-                let names: Vec<_> = panes.map(|p| p.read(cx).login.clone()).collect();
-                let at = window.bounds().origin + drag.event.position;
-                ghost::show(&names.join(" + "), names.len(), at, cx);
             }))
             .child(gpui::canvas(|_, _, _| (), let_go).absolute().size(px(0.)))
             .children(hint)

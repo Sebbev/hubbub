@@ -3,7 +3,6 @@
 
 use crate::{
     card::UserCard,
-    ghost,
     hub::{Hub, HubEvent},
     keys::{CloseChat, SelectMessage, ShowSettings, UndoModeration, WatchStream},
     mouse,
@@ -20,7 +19,7 @@ use gpui::{
     WindowBounds, WindowOptions, deferred, div, point, px, size,
 };
 use gpui_component::{Root, TitleBar, input::Copy};
-use std::{collections::HashSet, time::Duration};
+use std::{cell::Cell, collections::HashSet, rc::Rc, time::Duration};
 
 fn options(width: f32, height: f32, title: &str, cx: &mut App) -> WindowOptions {
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
@@ -112,6 +111,7 @@ struct CardWindow {
 impl CardWindow {
     fn new(card: Entity<UserCard>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
+        let own = window.window_handle();
         focus.focus(window, cx);
         card.update(cx, |card, cx| card.moved_out(focus.clone(), cx));
         let room = card.read(cx).channel().read(cx).login.clone();
@@ -123,9 +123,8 @@ impl CardWindow {
                 }
                 cx.notify();
             }),
-            cx.on_release(|this, cx| {
-                let id = this.card.entity_id();
-                Hub::global(cx).update(cx, |hub, _| hub.cards.retain(|(c, _)| c.entity_id() != id));
+            cx.on_release(move |_, cx| {
+                Hub::global(cx).update(cx, |hub, _| hub.cards.retain(|(_, w)| *w != own));
             }),
         ];
         Self { card, focus, _subscriptions: subscriptions }
@@ -173,9 +172,67 @@ impl Render for CardWindow {
 
 const CARD_BAR: Pixels = px(38.);
 
+/// A user popup whose new window follows the mouse.
+pub struct Flight {
+    pub card: Entity<UserCard>,
+    /// Where the mouse holds it, from its corner.
+    pub held: Point<Pixels>,
+    window: Cell<Option<AnyWindowHandle>>,
+    raw: Cell<Option<isize>>,
+    /// It became a popup again.
+    back: Cell<bool>,
+    landed: Cell<bool>,
+}
+
+impl Flight {
+    pub fn new(card: Entity<UserCard>, held: Point<Pixels>) -> Rc<Self> {
+        Rc::new(Self {
+            card,
+            held,
+            window: Cell::default(),
+            raw: Cell::default(),
+            back: Cell::default(),
+            landed: Cell::default(),
+        })
+    }
+
+    pub fn follow(&self, cx: &mut App) {
+        // The popup is below the title bar.
+        let corner = point(px(0.), px(0.)) - self.held - point(px(0.), CARD_BAR);
+        mouse::bring(self.raw.get(), corner, cx);
+    }
+
+    /// The window stays where it is.
+    pub fn land(&self, front: bool, cx: &mut App) {
+        self.landed.set(front);
+        if let Some(window) = self.window.get().filter(|_| front) {
+            cx.defer(move |cx| {
+                window.update(cx, |_, window, _| window.activate_window()).ok();
+            });
+        }
+    }
+
+    /// It becomes a popup again, so the window goes, even if it isn't open yet.
+    pub fn take_back(&self, cx: &mut App) {
+        self.back.set(true);
+        if let Some(window) = self.window.get() {
+            Hub::global(cx).update(cx, |hub, _| hub.cards.retain(|(_, w)| *w != window));
+            cx.defer(move |cx| {
+                window.update(cx, |_, window, _| window.remove_window()).ok();
+            });
+        }
+    }
+}
+
 /// Gives a user popup its own window. `at` is where its corner was in the
 /// window `from`, which may be past the edges of that.
-pub fn open_card(card: Entity<UserCard>, from: AnyWindowHandle, at: Point<Pixels>, cx: &mut App) {
+pub fn open_card(
+    card: Entity<UserCard>,
+    from: AnyWindowHandle,
+    at: Point<Pixels>,
+    flight: Option<Rc<Flight>>,
+    cx: &mut App,
+) {
     // Both windows may be busy until then.
     cx.defer(move |cx| {
         let hub = Hub::global(cx);
@@ -189,10 +246,16 @@ pub fn open_card(card: Entity<UserCard>, from: AnyWindowHandle, at: Point<Pixels
             .cards
             .iter()
             .find(|(old, _)| old.upgrade().is_some_and(|old| who(&old, cx) == new));
-        if let Some(window) = same.map(|(_, window)| *window)
-            && window.update(cx, |_, window, _| window.activate_window()).is_ok()
-        {
-            return;
+        if let Some(window) = same.map(|(_, window)| *window) {
+            let dragged = flight.is_some();
+            let there = window.update(cx, |_, window, _| match dragged {
+                // The one at the mouse takes its place.
+                true => window.remove_window(),
+                false => window.activate_window(),
+            });
+            if there.is_ok() && !dragged {
+                return;
+            }
         }
         let name = card.read(cx).user.name.clone();
         let mut options = options(370., 520. + f32::from(CARD_BAR), &name, cx);
@@ -201,8 +264,23 @@ pub fn open_card(card: Entity<UserCard>, from: AnyWindowHandle, at: Point<Pixels
             let corner = home.origin + at - point(px(0.), CARD_BAR);
             put(&mut options, corner, home.center(), cx);
         }
+        // The mouse stays with the window it is dragged from until it is let go.
+        options.focus = flight.is_none();
         let weak = card.downgrade();
         let opened = cx.open_window(options, move |window, cx| {
+            if let Some(flight) = flight {
+                if flight.back.get() {
+                    window.remove_window();
+                    let nothing = cx.new(|_| gpui::EmptyView);
+                    return cx.new(|cx| Root::new(nothing, window, cx));
+                }
+                flight.window.set(Some(window.window_handle()));
+                flight.raw.set(mouse::raw(window));
+                flight.follow(cx);
+                if flight.landed.get() {
+                    window.activate_window();
+                }
+            }
             hub.update(cx, |hub, _| hub.cards.push((weak, window.window_handle())));
             let view = cx.new(|cx| CardWindow::new(card, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
@@ -276,7 +354,7 @@ impl PopOut {
                 }
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
-                this.raw = ghost::raw(window);
+                this.raw = mouse::raw(window);
                 let old = std::mem::replace(&mut this.bounds, window.bounds());
                 // Not while the main window moves it.
                 let free = Hub::global(cx).read(cx).carried.is_none();
@@ -299,7 +377,7 @@ impl PopOut {
         let mut this = Self {
             pane,
             carried: None,
-            raw: ghost::raw(window),
+            raw: mouse::raw(window),
             bounds: window.bounds(),
             moving: None,
             over_tabs: false,
@@ -487,15 +565,22 @@ fn closed(login: &str, cx: &mut App) {
 /// the mouse on the title bar.
 const HELD: Point<Pixels> = point(px(-60.), px(-18.));
 
-/// Takes the window of the carried chat to the mouse, or off the screen while
-/// it is `back` over the main window.
+/// Among several, so that all their title bars can be reached.
+pub const APART: Point<Pixels> = point(px(36.), px(36.));
+
+/// Takes the windows of the carried chats to the mouse, or off the screen while
+/// they are `back` over the main window.
 pub fn carry(back: bool, cx: &mut App) {
     Hub::global(cx).update(cx, |hub, cx| {
         let Some(carried) = &mut hub.carried else { return };
-        if std::mem::replace(&mut carried.back, back) != back {
-            mouse::veil(carried.raw, back);
+        let turned = std::mem::replace(&mut carried.back, back) != back;
+        for (ix, login) in carried.chats().enumerate() {
+            let raw = carried.raw.get(login).copied();
+            if turned {
+                mouse::veil(raw, back);
+            }
+            mouse::bring(raw, HELD + APART * ix as f32, cx);
         }
-        mouse::bring(carried.raw, HELD, cx);
     });
 }
 
@@ -521,11 +606,12 @@ pub fn open_popout(login: String, at: Option<Point<Pixels>>, cx: &mut App) {
             true
         });
         Hub::global(cx).update(cx, |hub, cx| {
-            if let Some(carried) = hub.carried.as_mut().filter(|carried| carried.login == name) {
-                carried.raw = ghost::raw(window);
-                mouse::veil(carried.raw, carried.back);
-                mouse::bring(carried.raw, HELD, cx);
-            }
+            let Some(carried) = &mut hub.carried else { return };
+            let Some(ix) = carried.chats().position(|login| *login == name) else { return };
+            let raw = mouse::raw(window);
+            mouse::veil(raw, carried.back);
+            mouse::bring(raw, HELD + APART * ix as f32, cx);
+            carried.raw.extend(raw.map(|raw| (name.clone(), raw)));
         });
         let pane = ChatPane::open(&name, true, window, cx).expect("pop-outs are in the layout");
         let view = cx.new(|cx| PopOut::new(pane, window, cx));

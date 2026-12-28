@@ -5,6 +5,25 @@ use gpui::{App, Pixels, Point, Window};
 #[cfg(windows)]
 use gpui::{point, px};
 
+/// Only Windows can move a window along with the mouse so far. Elsewhere the
+/// window that is dragged from says what will happen.
+pub const FOLLOWS: bool = cfg!(any(windows, test));
+
+/// The window, for the system.
+#[cfg(windows)]
+pub fn raw(window: &Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn raw(_: &Window) -> Option<isize> {
+    None
+}
+
 /// Whether the main button is down.
 #[cfg(windows)]
 pub fn held() -> bool {
@@ -30,18 +49,18 @@ pub fn over(window: &Window, own: Option<isize>) -> Option<Point<Pixels>> {
             IsWindowVisible,
         },
     };
-    let raw = crate::ghost::raw(window)? as HWND;
+    let below = raw(window)? as HWND;
     let own = own? as HWND;
     let mut at = POINT { x: 0, y: 0 };
     // SAFETY: Calls with a window that is gone only fail, and what they write
     // to outlives them.
     unsafe {
-        if IsIconic(raw) != 0 || GetCursorPos(&mut at) == 0 {
+        if IsIconic(below) != 0 || GetCursorPos(&mut at) == 0 {
             return None;
         }
         // From the front to the back.
-        let mut next = GetWindow(raw, GW_HWNDFIRST);
-        while next != raw {
+        let mut next = GetWindow(below, GW_HWNDFIRST);
+        while next != below {
             if next.is_null() {
                 return None;
             }
@@ -56,7 +75,7 @@ pub fn over(window: &Window, own: Option<isize>) -> Option<Point<Pixels>> {
             }
             next = GetWindow(next, GW_HWNDNEXT);
         }
-        if ScreenToClient(raw, &mut at) == 0 {
+        if ScreenToClient(below, &mut at) == 0 {
             return None;
         }
     }

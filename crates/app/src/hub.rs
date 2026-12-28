@@ -3,7 +3,6 @@
 
 use crate::{
     card::UserCard,
-    ghost::Ghost,
     images::ImageStore,
     keys,
     my_stream::Own,
@@ -146,13 +145,20 @@ struct Undo {
     label: String,
 }
 
-/// A chat whose new window follows the mouse.
+/// Chats whose new windows follow the mouse.
 pub struct Carried {
-    pub login: String,
-    /// The window, for the system, once it is open.
-    pub raw: Option<isize>,
-    /// It is back over the main window, so that shows where it will go instead.
+    /// Beside and below each other, as they were in their tab.
+    pub columns: Vec<Vec<String>>,
+    /// Their windows, for the system, once those are open.
+    pub raw: HashMap<String, isize>,
+    /// They are back over the main window, so that shows where they will go instead.
     pub back: bool,
+}
+
+impl Carried {
+    pub fn chats(&self) -> impl Iterator<Item = &String> {
+        self.columns.iter().flatten()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -257,9 +263,7 @@ pub struct Hub {
     pub popouts: HashMap<String, AnyWindowHandle>,
     /// User popups with a window of their own.
     pub cards: Vec<(WeakEntity<UserCard>, AnyWindowHandle)>,
-    /// Shown while something is dragged out of its window.
-    pub ghost: Option<Ghost>,
-    /// The chat that was dragged out of the main window, until it is let go.
+    /// The chats that were dragged out of the main window, until they are let go.
     pub carried: Option<Carried>,
     pub player: Player,
     pub own: Own,
@@ -335,7 +339,6 @@ impl Hub {
                 main_window: None,
                 popouts: HashMap::new(),
                 cards: Vec::new(),
-                ghost: None,
                 carried: None,
                 own: Own::default(),
             };

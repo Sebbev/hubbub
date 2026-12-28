@@ -1828,9 +1828,31 @@ fn a_user_card_moves_and_gets_its_own_window(cx: &mut TestAppContext) {
     app.cx.simulate_click(over, Modifiers::default());
     assert!(app.at("dialog").is_none(), "a click beside the dialog closes that");
 
-    // Let go outside the window. The mouse only has to leave, not the popup.
+    // Outside the window it is one at once, and back in again a popup.
     let cards = |app: &App| app.hub.read_with(app.cx, |hub, _| hub.cards.clone());
     let grip = open(&mut app, "eve");
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+    app.cx.simulate_mouse_down(grip.center(), left, none);
+    app.cx.simulate_mouse_move(grip.center() + point(px(20.), px(0.)), left, none);
+    for _ in 0..2 {
+        app.cx.simulate_mouse_move(point(px(1300.), px(300.)), left, none);
+        app.cx.run_until_parked();
+        assert_eq!(cards(&app).len(), 1);
+        assert!(app.at("card-grip").is_none());
+        app.cx.simulate_mouse_move(grip.center(), left, none);
+        app.cx.run_until_parked();
+        assert_eq!(cards(&app).len(), 0);
+        let back = app.at("card-grip").unwrap();
+        assert!((back.left() - grip.left()).abs() < px(3.), "{grip:?} {back:?}");
+    }
+    // It is still held.
+    app.cx.simulate_mouse_move(grip.center() + point(px(-50.), px(0.)), left, none);
+    app.cx.simulate_mouse_up(grip.center() + point(px(-50.), px(0.)), left, none);
+    app.cx.run_until_parked();
+    let back = app.at("card-grip").unwrap();
+    assert!((grip.left() - back.left() - px(50.)).abs() < px(3.), "{grip:?} {back:?}");
+    // Let go out there. The mouse only has to leave, not the popup.
+    let grip = back;
     app.drag(grip.center(), point(px(1300.), px(300.)));
     assert!(ann.read_with(app.cx, |pane, _| pane.user_card().is_none()));
     assert_eq!(cards(&app).len(), 1);
@@ -1990,9 +2012,6 @@ fn chats_dragged_out_get_their_own_windows(cx: &mut TestAppContext) {
     let out = |app: &App| -> BTreeSet<String> {
         app.hub.read_with(app.cx, |hub, _| hub.popouts.keys().cloned().collect())
     };
-    let ghost = |app: &App| {
-        app.hub.read_with(app.cx, |hub, _| hub.ghost.as_ref().map(|g| g.title.to_string()))
-    };
     let (left, none) = (MouseButton::Left, Modifiers::default());
 
     // Outside it is a window at once, and back in again a split.
@@ -2036,18 +2055,26 @@ fn chats_dragged_out_get_their_own_windows(cx: &mut TestAppContext) {
     app.drag(name, point(px(1300.), px(400.)));
     assert_eq!(out(&app), set(&["bob"]));
     assert_eq!(app.tabs()[0], [["ann"]]);
-    assert_eq!((ghost(&app), back(&app)), (None, None));
+    assert_eq!(back(&app), None);
     app.keys("main-1");
 
     // A tab takes all its chats along.
+    let before = app.tabs();
     let tab = app.at("tab-1").unwrap().center();
     app.cx.simulate_mouse_down(tab, left, none);
     app.cx.simulate_mouse_move(point(px(700.), px(400.)), left, none);
     app.cx.simulate_mouse_move(point(px(300.), px(-80.)), left, none);
     app.cx.run_until_parked();
-    assert_eq!(ghost(&app).as_deref(), Some("cid + dee"));
-    app.cx.simulate_mouse_move(tab, left, none);
-    app.cx.simulate_mouse_up(tab, left, none);
+    assert_eq!(out(&app), set(&["bob", "cid", "dee"]));
+    // Back in again they are beside each other, as they were.
+    let between = point(app.at("tab-1").unwrap().left() + px(3.), tab.y);
+    app.cx.simulate_mouse_move(between, left, none);
+    assert!(app.at("spot").is_some());
+    app.cx.simulate_mouse_up(between, left, none);
+    app.cx.run_until_parked();
+    assert_eq!(out(&app), set(&["bob"]));
+    assert_eq!(app.tabs(), before);
+    let tab = app.at("tab-1").unwrap().center();
     app.drag(tab, point(px(300.), px(-80.)));
     assert_eq!(out(&app), set(&["bob", "cid", "dee"]));
     assert_eq!(app.tabs(), [[["ann"]], [["eve"]]]);

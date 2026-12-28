@@ -1,8 +1,8 @@
 //! Who is this? What Twitch knows about them, what they wrote here, and mod actions.
 
 use crate::{
-    ghost,
     hub::{Channel, Hub, HubEvent, human},
+    mouse,
     pane::ChatPane,
     row::{Hit, Row, RowElement, RowEvents, local},
     select::{DRAG, Drawn, Place, Selection, place_at},
@@ -52,6 +52,8 @@ pub enum CardEvent {
     Moved(Point<Pixels>),
     /// Wants a window of its own, with its corner there.
     Leave(Point<Pixels>),
+    /// Dragged out of the window, held there from its corner.
+    Carry(Point<Pixels>),
 }
 
 /// The popup is being dragged.
@@ -231,6 +233,14 @@ impl UserCard {
         // The text field for it belongs to the old window.
         self.save_note(cx);
         self.own_focus = Some(focus);
+        cx.notify();
+    }
+
+    /// Back from its own window, still held by the mouse.
+    pub fn moved_in(&mut self, at: Point<Pixels>, held: Point<Pixels>, cx: &mut Context<Self>) {
+        self.save_note(cx);
+        self.own_focus = None;
+        self.grab = Some(Grab { start: at, held, moving: true, outside: false });
         cx.notify();
     }
 
@@ -414,19 +424,17 @@ impl UserCard {
         let Some(grab) = &mut self.grab else { return false };
         if event.pressed_button != Some(MouseButton::Left) {
             self.grab = None;
-            ghost::hide(cx);
             cx.notify();
             return true;
         }
         let (at, far) = (event.position, event.position - grab.start);
         grab.moving |= far.x.abs() > DRAG || far.y.abs() > DRAG;
         grab.outside = !Bounds::new(Point::default(), window.viewport_size()).contains(&at);
-        if grab.moving && grab.outside {
-            ghost::show(&self.user.name, 1, window.bounds().origin + at, cx);
-        } else {
-            ghost::hide(cx);
-        }
-        if grab.moving {
+        if grab.moving && grab.outside && mouse::FOLLOWS {
+            cx.emit(CardEvent::Carry(grab.held));
+            self.grab = None;
+            cx.notify();
+        } else if grab.moving {
             cx.emit(CardEvent::Moved(at - grab.held));
             cx.notify();
         }
@@ -579,7 +587,6 @@ impl UserCard {
                     released
                         .update(cx, |card, cx| {
                             if let Some(grab) = card.grab.take() {
-                                ghost::hide(cx);
                                 if grab.moving && grab.outside {
                                     cx.emit(CardEvent::Leave(event.position - grab.held));
                                 }
@@ -998,7 +1005,7 @@ impl Render for UserCard {
                     .inset_0(),
             )
             .children(
-                (leaving && !ghost::FOLLOWS).then(|| {
+                leaving.then(|| {
                     div().text_color(p.accent).child("Let go to give this its own window")
                 }),
             )
