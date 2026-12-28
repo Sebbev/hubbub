@@ -15,7 +15,7 @@
 			'MrBiscuit',
 			'#e8b24c',
 			'can I watch the stream in it too',
-			'Yes, beside your chats, with the chat on the left or the right. On Windows it can have a window of its own instead. Sign in to the player and your Turbo and subs count.'
+			'Yes, if you want to. It plays beside your chats, with the chat on the left or the right, or in a window of its own on Windows. Sign in to the player and your Turbo and subs count.'
 		],
 		[
 			'sannaplays',
@@ -71,6 +71,7 @@
 					Hubbub is a chat app for {systems}. Open as many channels as you like and it keeps up,
 					even when everyone talks at once. Turn chat up and see.
 				</p>
+				<p>Use it as just a chat, or open the stream beside it when you want to.</p>
 				{#if downloads.windows && downloads.mac}
 					<!-- One of these shows. The script in app.html picks which. -->
 					<div class="offers">
