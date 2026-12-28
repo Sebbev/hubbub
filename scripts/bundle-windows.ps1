@@ -11,6 +11,7 @@ $compiler = Get-ChildItem ($places | ForEach-Object { "$_\Inno Setup *\ISCC.exe"
     Select-Object -Last 1
 if (-not $compiler) { throw 'Inno Setup is missing. Run: winget install JRSoftware.InnoSetup' }
 
+New-Item -ItemType Directory -Force target | Out-Null
 # Fails if a library has a license that about.toml doesn't accept.
 cargo about generate --locked --fail --workspace about.hbs -o target\LICENSES-OTHERS.txt
 if ($LASTEXITCODE) {

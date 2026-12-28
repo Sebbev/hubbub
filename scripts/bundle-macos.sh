@@ -5,6 +5,7 @@
 # Needs cargo-about: cargo install --locked --features cli cargo-about
 set -e
 cd "$(dirname "$0")/.."
+mkdir -p target
 # Fails if a library has a license that about.toml doesn't accept.
 cargo about generate --locked --fail --workspace about.hbs -o target/LICENSES-OTHERS.txt
 cargo run -p chat_core --example licenses -- target/LICENSES-OTHERS.txt
