@@ -202,6 +202,8 @@ pub struct Stream {
     pub title: String,
     pub game: String,
     pub viewers: u64,
+    /// When it started, as Twitch writes it.
+    pub since: String,
     /// Address of a picture, with `{width}` and `{height}` to fill in.
     pub preview: String,
 }
@@ -756,6 +758,7 @@ fn stream(value: &Value) -> Stream {
         title: string(value, "title"),
         game: string(value, "game_name"),
         viewers: value["viewer_count"].as_u64().unwrap_or_default(),
+        since: string(value, "started_at"),
         preview: string(value, "thumbnail_url"),
     }
 }

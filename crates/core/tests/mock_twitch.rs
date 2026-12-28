@@ -585,6 +585,7 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
                     Event::Clipped { url, .. } => assert_eq!(url, "https://clips.twitch.tv/x/edit"),
                     Event::OnAir { asked, streams } => {
                         assert_eq!((asked.len(), streams[0].login.as_str()), (2, "ann"));
+                        assert_eq!(streams[0].since, "2026-01-02T03:04:05Z");
                     }
                     Event::Whispered { to, .. } => assert_eq!(to, "Eve"),
                     Event::Failed { text, .. } => {
