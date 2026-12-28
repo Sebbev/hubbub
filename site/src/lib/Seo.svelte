@@ -20,7 +20,7 @@
 				url,
 				image: `${origin}/og.png`,
 				sameAs: code,
-				...(downloads.windows && { downloadUrl: downloads.windows })
+				downloadUrl: [downloads.windows, downloads.mac].filter(Boolean)
 			}
 		]
 	});

@@ -7,7 +7,12 @@
 	// this changes.
 	const none = 'Not in its documentation';
 	const rows = [
-		['Runs on', systems, 'Windows, Mac, Linux and FreeBSD', 'Windows, Mac and Linux, with Java'],
+		[
+			'Runs on',
+			downloads.mac ? `${systems} with an Apple chip` : systems,
+			'Windows, Mac, Linux and FreeBSD',
+			'Windows, Mac and Linux, with Java'
+		],
 		['Several chats in one tab', 'Yes', 'Yes', 'Yes, as split views'],
 		['7TV, BTTV and FFZ emotes', 'Yes', 'Yes', 'Yes'],
 		['All mentions in one place', 'Yes', 'Yes', 'Yes, in its Highlights window'],
@@ -99,7 +104,11 @@
 	<h2>Pick Chatty if</h2>
 	<ul>
 		<li>you want detailed rules for what to highlight,</li>
-		<li>you moderate and want to pick messages with the keyboard on a Mac or Linux.</li>
+		<li>
+			you moderate and want to pick messages with the keyboard on {downloads.mac
+				? 'Linux'
+				: 'a Mac or Linux'}.
+		</li>
 	</ul>
 
 	<h2>Pick Hubbub if</h2>

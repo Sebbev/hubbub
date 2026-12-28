@@ -44,7 +44,8 @@
 		</li>
 		<li>
 			<b>Splits</b>, for chats you read together. <kbd>Ctrl</kbd> <kbd>D</kbd> adds one to the
-			right, and <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd> one below.
+			right, and <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd> one below. On a Mac, use <kbd>⌘</kbd>
+			instead of <kbd>Ctrl</kbd>.
 		</li>
 		<li><b>Separate windows</b>, for a chat you want on another screen.</li>
 	</ul>

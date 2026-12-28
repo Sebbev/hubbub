@@ -41,8 +41,16 @@
 						Choose More info, then Run anyway.
 					</p>
 				{/if}
-				{#if !downloads.mac}
-					<p>A Mac version is on its way. Linux will probably follow at some point.</p>
+				{#if downloads.mac}
+					<p>
+						For Macs with an Apple chip (M1 or newer) and macOS 12 or newer. It doesn't run on Intel
+						Macs.
+					</p>
+				{:else}
+					<p>A Mac version is on its way.</p>
+				{/if}
+				{#if !downloads.linux}
+					<p>Linux will probably follow at some point.</p>
 				{/if}
 			{:else}
 				<h2>Almost ready</h2>
@@ -92,7 +100,7 @@
 		margin-bottom: 1rem;
 	}
 
-	.buttons + p + p {
+	.buttons ~ p + p {
 		margin-top: 0.6rem;
 	}
 

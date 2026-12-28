@@ -16,7 +16,7 @@ export const downloads: {
 	linux: string | null;
 } = {
 	windows: 'https://github.com/Sebbev/hubbub/releases/latest/download/HubbubSetup.exe',
-	mac: null,
+	mac: 'https://github.com/Sebbev/hubbub/releases/latest/download/Hubbub.dmg',
 	linux: null
 };
 
