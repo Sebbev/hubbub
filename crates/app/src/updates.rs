@@ -13,10 +13,28 @@ use gpui::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
+use gpui_component::text::TextView;
 use std::path::Path;
 
 /// Longer notes are for the page.
-const NOTES: usize = 800;
+const NOTES: usize = 1500;
+
+/// As many whole lines of the notes as there is room for, since a cut inside
+/// one could split its Markdown.
+fn shorten(notes: &str) -> String {
+    let mut end = 0;
+    for line in notes.split_inclusive('\n') {
+        if end + line.len() > NOTES {
+            break;
+        }
+        end += line.len();
+    }
+    match notes[..end].trim_end() {
+        all if end == notes.len() => all.to_owned(),
+        "" => notes.chars().take(NOTES).chain(['…']).collect(),
+        some => format!("{some}\n\n…"),
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Step {
@@ -150,8 +168,7 @@ pub fn section(hub: &Entity<Hub>, automatic: impl IntoElement, cx: &App) -> AnyE
             } else {
                 ("Open download page", "Download it there and install it over this version")
             };
-            let notes: String = release.notes.chars().take(NOTES).collect();
-            let cut = notes.len() < release.notes.len();
+            let notes = shorten(&release.notes);
             let page = release.page.clone();
             d.child(ui::setting(
                 format!("Version {} is out", release.version),
@@ -164,8 +181,12 @@ pub fn section(hub: &Entity<Hub>, automatic: impl IntoElement, cx: &App) -> AnyE
                 &p,
             ))
             .when(!notes.is_empty(), |d| {
-                let more = if cut { "…" } else { "" };
-                d.child(div().pt(px(10.)).text_color(p.dim).child(format!("{notes}{more}")))
+                d.child(
+                    div()
+                        .debug_selector(|| "update-notes".into())
+                        .pt(px(10.))
+                        .child(TextView::markdown("update-notes", notes).selectable(true)),
+                )
             })
             .child(
                 div()
@@ -184,4 +205,19 @@ pub fn section(hub: &Entity<Hub>, automatic: impl IntoElement, cx: &App) -> AnyE
             &p,
         ))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NOTES, shorten};
+
+    #[test]
+    fn long_notes_end_after_a_whole_line() {
+        assert_eq!(shorten("**New**\n- One"), "**New**\n- One");
+        let line = "- **Something** new\n";
+        let short = shorten(&line.repeat(200));
+        assert!(short.len() <= NOTES + "\n\n…".len() && short.ends_with("new\n\n…"), "{short}");
+        assert_eq!(short.matches("**").count() % 2, 0);
+        assert_eq!(shorten(&"é".repeat(NOTES * 2)).chars().count(), NOTES + 1);
+    }
 }

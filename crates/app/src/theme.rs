@@ -159,6 +159,9 @@ pub fn apply(p: &Palette, cx: &mut App) {
         c.ring = p.accent;
         c.primary = p.accent;
         c.primary_foreground = p.background;
+        c.link = p.accent;
+        c.link_hover = p.accent;
+        c.link_active = p.accent;
         c.selection = p.accent.opacity(0.3);
         c.title_bar = p.surface;
         c.title_bar_border = p.border;

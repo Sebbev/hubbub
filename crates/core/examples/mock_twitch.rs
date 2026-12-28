@@ -107,6 +107,15 @@ fn release() -> Option<&'static Release> {
     RELEASE.get_or_init(make).as_ref()
 }
 
+/// What notes on GitHub look like.
+const NOTES: &str = "**New**
+- **Drag chats where you want them.** Drag a tab into another to split it, or drag it out into a window of its own.
+- **Emote effects**, such as `ffzW` and `ffzX`.
+
+**Fixed**
+- Polls no longer lose what you wrote. See [the page of 0.5.0](https://example.com/0.5.0).
+";
+
 /// GitHub's part of an update: what the newest release is, and its files.
 async fn update(call: &str, stream: &mut TcpStream) {
     let path = call.split_whitespace().nth(1).unwrap_or_default();
@@ -122,7 +131,7 @@ async fn update(call: &str, stream: &mut TcpStream) {
                 json!({
                     "tag_name": format!("v{}", r.version),
                     "html_url": "https://example.com/release",
-                    "body": "Hubbub can now update itself.\nPolls no longer lose what you wrote.",
+                    "body": NOTES,
                     "assets": [asset(&r.name), asset(&signature)],
                 })
                 .to_string()

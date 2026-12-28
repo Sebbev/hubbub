@@ -1662,7 +1662,8 @@ fn updates_wait_for_a_click(cx: &mut TestAppContext) {
     let downloads = |app: &App| sent(app, |c| matches!(c, Command::DownloadUpdate(_)));
     let release = |installer: Option<(String, String)>| {
         let (version, page) = ("9.0.0".into(), "https://example.com/9".into());
-        Event::UpdateChecked(Ok(Some(Release { version, notes: "New".into(), page, installer })))
+        let notes = "[**What** is new](https://example.com/new)".into();
+        Event::UpdateChecked(Ok(Some(Release { version, notes, page, installer })))
     };
 
     app.hub.update(app.cx, |h, cx| h.check_for_update(false, cx));
@@ -1674,6 +1675,10 @@ fn updates_wait_for_a_click(cx: &mut TestAppContext) {
     app.event(release(Some(("exe".into(), "sig".into()))));
     assert_eq!(downloads(&app), 0);
     click(&mut app, "update");
+    app.draw();
+    let notes = app.at("update-notes").unwrap();
+    app.cx.simulate_click(notes.bottom_left() + point(px(6.), px(-8.)), Modifiers::default());
+    assert_eq!(app.cx.opened_url().as_deref(), Some("https://example.com/new"), "a real link");
     // Not put here by the installer: only the page opens.
     click(&mut app, "update-now");
     assert_eq!(downloads(&app), 0);
