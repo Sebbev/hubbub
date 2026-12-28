@@ -1,5 +1,6 @@
 //! Everything the user can change, kept in one readable TOML file.
 
+use crate::Provider;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -18,6 +19,7 @@ pub struct Settings {
     pub keep_running_in_background: Option<bool>,
     pub check_for_updates: bool,
     pub appearance: Appearance,
+    pub emotes: Emotes,
     pub notify: Notify,
     pub hide: Hide,
     pub streamer_mode: StreamerMode,
@@ -43,6 +45,7 @@ impl Default for Settings {
             keep_running_in_background: None,
             check_for_updates: true,
             appearance: Appearance::default(),
+            emotes: Emotes::default(),
             notify: Notify::default(),
             hide: Hide::default(),
             streamer_mode: StreamerMode::default(),
@@ -100,6 +103,32 @@ impl Default for Appearance {
             alternate_rows: false,
             animation: Animation::Always,
             hidden_buttons: BTreeSet::new(),
+        }
+    }
+}
+
+/// Where emotes come from, besides Twitch. Those that are off aren't even asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Emotes {
+    pub seven_tv: bool,
+    pub bttv: bool,
+    pub ffz: bool,
+}
+
+impl Default for Emotes {
+    fn default() -> Self {
+        Self { seven_tv: true, bttv: true, ffz: true }
+    }
+}
+
+impl Emotes {
+    pub fn from(&self, provider: Provider) -> bool {
+        match provider {
+            Provider::Twitch => true,
+            Provider::SevenTv => self.seven_tv,
+            Provider::Bttv => self.bttv,
+            Provider::Ffz => self.ffz,
         }
     }
 }
@@ -400,6 +429,7 @@ mod tests {
             (odd.appearance.font_size, odd.workspace.tabs.len(), odd.workspace.active),
             (32., 0, 0)
         );
+        assert!(odd.emotes.seven_tv && odd.emotes.bttv && odd.emotes.ffz);
         assert!(odd.appearance.timestamps, "missing keys use defaults");
 
         fs::write(&path, "nonsense [").unwrap();

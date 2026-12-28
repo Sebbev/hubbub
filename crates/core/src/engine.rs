@@ -409,8 +409,12 @@ impl State {
                 {
                     logs.keep_days(settings.logs.keep_days);
                 }
+                let sources = settings.emotes != self.settings.emotes;
                 self.settings = *settings;
                 self.update_matcher();
+                if sources {
+                    self.change_sources();
+                }
             }
             Command::Send { channel, text, reply_to } => {
                 let known = self.channels.get(&channel);
@@ -609,13 +613,36 @@ impl State {
 
     fn load_global(&self) {
         let (http, tx) = (self.http.clone(), self.internal.clone());
-        tokio::spawn(async move { tx.send(Internal::Global(emotes::load_global(&http).await)) });
+        let sources = self.settings.emotes;
+        tokio::spawn(async move {
+            tx.send(Internal::Global(emotes::load_global(&http, sources).await))
+        });
+    }
+
+    /// An emote provider was turned on or off.
+    fn change_sources(&mut self) {
+        let sources = self.settings.emotes;
+        // Those that are off go away at once, also without a connection.
+        self.global = Arc::new((*self.global).clone().only_from(sources));
+        for channel in self.channels.values_mut() {
+            channel.emotes = Arc::new((*channel.emotes).clone().only_from(sources));
+        }
+        self.channels.keys().for_each(|name| self.publish_emotes(name.clone()));
+        // The rest may have had emotes with the same names.
+        self.load_global();
+        for (name, channel) in &self.channels {
+            if let Some(id) = &channel.id {
+                self.load_channel(name.clone(), id.clone());
+            }
+        }
     }
 
     fn load_channel(&self, channel: String, id: String) {
         let (http, tx) = (self.http.clone(), self.internal.clone());
+        let sources = self.settings.emotes;
         tokio::spawn(async move {
-            tx.send(Internal::Channel(channel, emotes::load_channel(&http, &id).await))
+            let loaded = emotes::load_channel(&http, sources, &id).await;
+            tx.send(Internal::Channel(channel, loaded))
         });
     }
 
@@ -670,8 +697,11 @@ impl State {
 
     fn internal(&mut self, update: Internal) {
         match update {
+            // Asked for before a provider was turned on or off.
+            Internal::Global(loaded) | Internal::Channel(_, loaded)
+                if loaded.index.sources != self.settings.emotes => {}
             Internal::Global(loaded) => {
-                if !loaded.index.is_empty() {
+                if !loaded.index.is_empty() || loaded.failed.is_empty() {
                     self.global = Arc::new(loaded.index);
                 }
                 let names: Vec<_> = self.channels.keys().cloned().collect();

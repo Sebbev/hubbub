@@ -1,5 +1,6 @@
 //! Emotes and the providers they come from.
 
+use crate::settings::Emotes;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::{
@@ -104,6 +105,8 @@ pub struct EmoteIndex {
     by_name: HashMap<Box<str>, Arc<Emote>>,
     /// The names of those that one channel added.
     own: HashSet<Box<str>>,
+    /// Which providers these are from.
+    pub(crate) sources: Emotes,
 }
 
 impl EmoteIndex {
@@ -116,6 +119,15 @@ impl EmoteIndex {
     pub fn with_own(mut self, channel: &Self) -> Self {
         self.by_name.extend(channel.by_name.iter().map(|(name, e)| (name.clone(), e.clone())));
         self.own.extend(channel.by_name.keys().cloned());
+        self
+    }
+
+    /// Leaves out the providers that are off.
+    pub fn only_from(mut self, sources: Emotes) -> Self {
+        self.by_name.retain(|_, emote| sources.from(emote.provider));
+        let left = &self.by_name;
+        self.own.retain(|name| left.contains_key(name));
+        self.sources = sources;
         self
     }
 
@@ -152,9 +164,10 @@ pub struct Loaded {
     pub failed: Vec<(Provider, String)>,
 }
 
-pub async fn load_global(http: &reqwest::Client) -> Loaded {
+pub async fn load_global(http: &reqwest::Client, sources: Emotes) -> Loaded {
     load(
         http,
+        sources,
         "https://api.frankerfacez.com/v1/set/global",
         "https://api.betterttv.net/3/cached/emotes/global",
         "https://7tv.io/v3/emote-sets/global",
@@ -162,9 +175,10 @@ pub async fn load_global(http: &reqwest::Client) -> Loaded {
     .await
 }
 
-pub async fn load_channel(http: &reqwest::Client, twitch_id: &str) -> Loaded {
+pub async fn load_channel(http: &reqwest::Client, sources: Emotes, twitch_id: &str) -> Loaded {
     load(
         http,
+        sources,
         &format!("https://api.frankerfacez.com/v1/room/id/{twitch_id}"),
         &format!("https://api.betterttv.net/3/cached/users/twitch/{twitch_id}"),
         &format!("https://7tv.io/v3/users/twitch/{twitch_id}"),
@@ -172,9 +186,23 @@ pub async fn load_channel(http: &reqwest::Client, twitch_id: &str) -> Loaded {
     .await
 }
 
-async fn load(http: &reqwest::Client, ffz: &str, bttv: &str, seven: &str) -> Loaded {
-    let (ffz, bttv, seven) = tokio::join!(fetch(http, ffz), fetch(http, bttv), fetch(http, seven));
+async fn load(
+    http: &reqwest::Client,
+    sources: Emotes,
+    ffz: &str,
+    bttv: &str,
+    seven: &str,
+) -> Loaded {
+    let ask = async |provider, url| {
+        if sources.from(provider) { fetch(http, url).await } else { Ok(None) }
+    };
+    let (ffz, bttv, seven) = tokio::join!(
+        ask(Provider::Ffz, ffz),
+        ask(Provider::Bttv, bttv),
+        ask(Provider::SevenTv, seven)
+    );
     let mut loaded = Loaded::default();
+    loaded.index.sources = sources;
     for (provider, result, parse) in [
         (Provider::Ffz, ffz, parse_ffz as fn(&Value) -> Vec<Emote>),
         (Provider::Bttv, bttv, parse_bttv),

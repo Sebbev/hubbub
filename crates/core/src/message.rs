@@ -124,17 +124,24 @@ fn add_tokens(
 }
 
 /// Turns words that are now known emotes into emotes, for messages that
-/// arrived before the emote lists. Returns whether anything changed.
+/// arrived before the emote lists. Emotes from providers that are off become
+/// words again. Returns whether anything changed.
 pub fn apply_emotes(tokens: &mut Vec<Token>, login: &str, index: &crate::EmoteIndex) -> bool {
     let known =
         |t: &Token| matches!(t, Token::Text(s) if s.split(' ').any(|w| index.get(w).is_some()));
-    if !tokens.iter().any(known) {
+    let gone = |t: &Token| matches!(t, Token::Emote(e) if !index.sources.from(e.provider));
+    if !tokens.iter().any(|t| known(t) || gone(t)) {
         return false;
     }
     let old = std::mem::take(tokens);
+    let find = |word: &str| index.get_for(word, login);
     for token in &old {
         match token {
-            Token::Text(text) => add_tokens(tokens, text, &[], |w| index.get_for(w, login)),
+            Token::Text(text) => add_tokens(tokens, text, &[], find),
+            // An effect also goes when the emote before it does.
+            Token::Emote(e) if gone(token) || e.effects != 0 => {
+                add_tokens(tokens, &e.name, &[], find);
+            }
             other => tokens.push(other.clone()),
         }
     }
@@ -155,7 +162,7 @@ pub fn is_overlay(token: &Token) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::EmoteIndex;
+    use crate::{EmoteIndex, settings::Emotes};
 
     fn index() -> EmoteIndex {
         let mut index = EmoteIndex::default();
@@ -183,6 +190,27 @@ mod tests {
         assert_eq!(late.len(), 1);
         assert!(apply_emotes(&mut late, "ann", &index) && !apply_emotes(&mut late, "ann", &index));
         assert!(matches!(&late[1], Token::Emote(_)) && late.len() == 3);
+    }
+
+    #[test]
+    fn emotes_go_and_come_back_with_their_provider() {
+        let mut all = index();
+        let mut wide = Emote::new(Provider::Ffz, "2", "ffzW", "u", "u");
+        wide.effects = 8;
+        all.insert(wide);
+        let kappa = [EmoteRange { id: "25".into(), start: 0, end: 4 }];
+        let before = tokenize("Kappa ffzW hi catJAM ffzW there", &kappa, |w| all.get(w));
+        assert_eq!(before.len(), 6);
+
+        let some = |bttv, ffz| all.clone().only_from(Emotes { bttv, ffz, seven_tv: true });
+        let mut tokens = before.clone();
+        assert!(apply_emotes(&mut tokens, "ann", &some(false, true)));
+        assert_eq!(tokens[1..], [before[1].clone(), Token::Text("hi catJAM ffzW there".into())]);
+        assert!(apply_emotes(&mut tokens, "ann", &some(false, false)));
+        assert_eq!(tokens[1..], [Token::Text("ffzW hi catJAM ffzW there".into())]);
+        assert!(!apply_emotes(&mut tokens, "ann", &some(false, false)));
+        assert!(apply_emotes(&mut tokens, "ann", &all));
+        assert_eq!(tokens, before);
     }
 
     #[test]

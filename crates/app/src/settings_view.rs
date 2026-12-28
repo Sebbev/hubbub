@@ -443,6 +443,14 @@ impl SettingsView {
                 ui::choices("moving", animation, &a.animation, &p, self.setter(|s, v| s.appearance.animation = v)),
                 &p,
             ))
+            .child(ui::setting("7TV emotes", "", self.toggle("7tv", hub.settings.emotes.seven_tv, |s, on| s.emotes.seven_tv = on), &p))
+            .child(ui::setting("BetterTTV emotes", "", self.toggle("bttv", hub.settings.emotes.bttv, |s, on| s.emotes.bttv = on), &p))
+            .child(ui::setting(
+                "FrankerFaceZ emotes",
+                "And its effects, such as ffzW",
+                self.toggle("ffz", hub.settings.emotes.ffz, |s, on| s.emotes.ffz = on),
+                &p,
+            ))
             .child(ui::setting("Timestamps", "", self.toggle("stamps", a.timestamps, |s, on| s.appearance.timestamps = on), &p))
             .child(ui::setting("Badges", "", self.toggle("badges", a.badges, |s, on| s.appearance.badges = on), &p))
             .child(ui::setting("Striped rows", "", self.toggle("stripes", a.alternate_rows, |s, on| s.appearance.alternate_rows = on), &p))
