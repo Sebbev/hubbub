@@ -16,7 +16,7 @@ A native chat app for Twitch, for viewers, moderators and streamers. Written in 
   ads, raids, shoutouts, polls and predictions. Streamer mode hides private things while OBS runs.
 
 **[Download for Windows](https://github.com/Sebbev/hubbub/releases/latest)** or
-**[for Mac](https://github.com/Sebbev/hubbub/releases/download/v0.4.0/Hubbub-0.4.0.dmg)** (Apple chips, M1 or newer)
+**[for Mac](https://github.com/Sebbev/hubbub/releases/latest/download/Hubbub.dmg)** (Apple chips, M1 or newer)
 
 It is an early version. Windows may warn that the publisher is unknown: choose "More info", then
 "Run anyway". On a Mac with an Intel chip you build it yourself. Linux hasn't been tried.

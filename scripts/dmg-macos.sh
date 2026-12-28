@@ -41,4 +41,10 @@ echo "Waiting for Apple's check. This usually takes a few minutes."
 xcrun notarytool submit "$DMG" --keychain-profile "$HUBBUB_NOTARY" --wait
 # Fails if Apple said no. `xcrun notarytool log <id> --keychain-profile <profile>` says why.
 xcrun stapler staple "$DMG"
-echo "Built $DMG"
+# The same file under a name that never changes, so the website can always link to
+# the newest: releases/latest/download/Hubbub.dmg
+cp "$DMG" target/Hubbub.dmg
+
+echo "Put these files in the GitHub release with the tag v$VERSION:"
+echo "  $DMG"
+echo "  target/Hubbub.dmg"
