@@ -259,6 +259,7 @@ impl Engine {
         ends: Endpoints,
         store: Arc<dyn TokenStore>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
+        #[cfg(not(target_os = "ios"))]
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)

@@ -809,6 +809,7 @@ fn a_saved_sign_in_can_be_tried_again() {
 
 #[tokio::test]
 async fn sign_in_only_accepts_the_answer_to_its_own_request() {
+    #[cfg(not(target_os = "ios"))]
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let seen = Seen::default();
     let base = http_mock(seen.clone()).await;
