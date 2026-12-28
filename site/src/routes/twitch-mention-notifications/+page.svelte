@@ -5,7 +5,7 @@
 
 <Seo
 	title="Get notified when you're mentioned in Twitch chat | Hubbub"
-	description="How to get a desktop notification when someone says your name in Twitch chat, also with the chat out of sight. Plus keywords, quiet hours and streaming."
+	description="How to get a desktop notification when someone says your name in Twitch chat, find the ones you missed, and answer them all from one list."
 />
 
 <Article title="Get notified when someone mentions you in Twitch chat">
@@ -56,18 +56,27 @@
 		"announcement".
 	</p>
 
-	<h2>Find a mention you missed</h2>
+	<h2>Find a mention you missed, and answer it</h2>
 	<p>
 		Every mention is also marked in the chat and put in one list, whichever channel it came from.
 		Open it with <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>M</kbd>, or <kbd>⌘</kbd> <kbd>Shift</kbd>
-		<kbd>M</kbd> on a Mac, and click one to go to that chat.
+		<kbd>M</kbd> on a Mac. Click the channel above a mention to go to that chat.
+	</p>
+	<p>
+		To answer, press the arrow beside the mention and write. Your answer goes to the chat it came
+		from, as a normal Twitch reply. The mention then shows what you wrote, so you can see which ones
+		are left.
 	</p>
 	<enhanced:img
 		src="../../lib/assets/mentions.png"
 		sizes="(max-width: 60rem) 92vw, 52rem"
-		alt="Hubbub with a chat on the left and a list of mentions from two channels on the right"
+		alt="A chat on the left. On the right, mentions from two channels, one of them answered and a reply to another being written"
 		loading="lazy"
 	/>
+	<p>
+		Want them in sight all the time? Press <b>+</b> and choose Mentions, and the list gets a tab. From
+		there you can put it beside a chat, or in a window of its own on another screen.
+	</p>
 
 	<h2>When you'd rather not know</h2>
 	<ul>

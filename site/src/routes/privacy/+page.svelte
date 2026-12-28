@@ -34,7 +34,8 @@
 		<li>Twitch, for chat, moderation, the player and its emotes.</li>
 		<li>
 			BetterTTV, FrankerFaceZ and 7TV, to load emotes. They can see which channel's emotes are asked
-			for, and your IP address, as with any website.
+			for, and your IP address, as with any website. Each can be turned off under Settings,
+			Appearance, and then it isn't asked.
 		</li>
 		<li>api.ivr.fi, for pictures of chat badges when you aren't signed in.</li>
 		<li>

@@ -21,7 +21,7 @@
 			'sannaplays',
 			'#e070d8',
 			'does it have 7TV',
-			"Yes, and BetterTTV, FrankerFaceZ and Twitch's own. The emote menu has a tab for each, with your sub emotes sorted by channel. Or type : and two letters and it suggests some."
+			"Yes, and BetterTTV, FrankerFaceZ and Twitch's own. FrankerFaceZ's effects work too, like ffzW for a wide one. The emote menu has a tab for each, with your sub emotes sorted by channel. Or type : and two letters and it suggests some."
 		],
 		[
 			'quietfox',
@@ -126,7 +126,8 @@
 			<h2>Someone said your name</h2>
 			<p>
 				Messages that mention you are marked in the chat and gathered in one list, whichever channel
-				they came from. Click one to go to that chat.
+				they came from. Answer from the list, and your reply goes to the right chat. Keep it beside
+				your chats, in a tab or in a window of its own.
 			</p>
 			<p>
 				Add words of your own to watch for, get a notification when you're in another window, and
@@ -137,7 +138,7 @@
 		<enhanced:img
 			src="../lib/assets/mentions.png"
 			sizes="(max-width: 36rem) 46rem, (max-width: 60rem) 92vw, (max-width: 108rem) 61vw, 66rem"
-			alt="Hubbub with a chat on the left and a list of mentions from two channels on the right"
+			alt="A chat on the left. On the right, mentions from two channels, one of them answered and a reply to another being written"
 			loading="lazy"
 		/>
 	</section>
@@ -154,7 +155,8 @@
 			<p>
 				Click a name to see when they joined Twitch and what they've written, or
 				<a href="/twitch-chat-logs/">search everything you've read</a>. You can mention, whisper,
-				time out or ban them from there. Mods and streamers also see how long they've followed.
+				time out or ban them from there. Mods and streamers also see how long they've followed. Drag
+				the popup out of the way, or give it a window of its own.
 			</p>
 			<p>
 				Write a note about someone and a small icon marks them in the chat from then on. All your
@@ -330,9 +332,6 @@
 
 	/* Let these run off the page, unless the edge is too far away. */
 	@media (min-width: 60.01rem) and (max-width: 112rem) {
-		.mentions :global(picture) {
-			margin-right: calc(-1 * max(var(--edge), (100vw - var(--wide)) / 2) - 3rem);
-		}
 		.people :global(picture),
 		.queue :global(picture) {
 			margin-left: calc(-1 * max(var(--edge), (100vw - var(--wide)) / 2) - 3rem);
@@ -416,6 +415,10 @@
 		.mentions :global(picture img),
 		.queue :global(picture img) {
 			object-position: right top;
+		}
+		/* The whole list. */
+		.mentions :global(picture img) {
+			height: 18.5rem;
 		}
 		/* The popup. */
 		.people :global(picture img) {

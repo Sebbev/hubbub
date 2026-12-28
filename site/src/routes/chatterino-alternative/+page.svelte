@@ -14,7 +14,9 @@
 			'Windows, Mac and Linux, with Java'
 		],
 		['Several chats in one tab', 'Yes', 'Yes', 'Yes, as split views'],
+		['Chats in windows of their own', 'Yes, drag them out', 'Yes', 'Yes, drag them out'],
 		['7TV, BTTV and FFZ emotes', 'Yes', 'Yes', 'Yes'],
+		['FFZ emote effects, such as ffzW', 'Yes', none, none],
 		['All mentions in one place', 'Yes', 'Yes', 'Yes, in its Highlights window'],
 		['Notes about people', 'Yes', 'Yes', 'Yes'],
 		['Chat logs', 'Yes, searchable in the app', 'Yes, as text files', 'Yes, as text files'],

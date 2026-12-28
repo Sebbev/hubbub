@@ -43,20 +43,30 @@
 			many times you were mentioned.
 		</li>
 		<li>
-			<b>Splits</b>, for chats you read together. <kbd>Ctrl</kbd> <kbd>D</kbd> adds one to the
-			right, and <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd> one below. On a Mac, use <kbd>⌘</kbd>
+			<b>Splits</b>, for chats you read together. Drag a tab onto a chat, and it goes beside, above
+			or below it. Or use the keyboard: <kbd>Ctrl</kbd> <kbd>D</kbd> adds one to the right, and
+			<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd> one below. On a Mac, use <kbd>⌘</kbd>
 			instead of <kbd>Ctrl</kbd>.
 		</li>
-		<li><b>Separate windows</b>, for a chat you want on another screen.</li>
+		<li>
+			<b>Separate windows</b>, for another screen. Drag a chat or a whole tab out of the window and
+			let go. A button at the top of each moves it back.
+		</li>
 	</ul>
+	<enhanced:img
+		src="../../lib/assets/split.png"
+		sizes="(max-width: 60rem) 92vw, 52rem"
+		alt="A tab being dragged onto a chat in Hubbub. The right half is marked, which is where the new chat will go"
+		loading="lazy"
+	/>
 	<p>
 		When you find an arrangement you like, save it under a name. You could have one for evenings and
 		another for a tournament with a dozen channels.
 	</p>
 	<p>
 		Mentions from all of the chats end up in
-		<a href="/twitch-mention-notifications/">one list</a>, and the chats can keep running with the
-		window closed.
+		<a href="/twitch-mention-notifications/">one list</a> that you can answer from, and the chats can
+		keep running with the window closed.
 	</p>
 
 	<h2>Does it slow the computer down?</h2>
