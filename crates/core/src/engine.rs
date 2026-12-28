@@ -56,6 +56,9 @@ pub enum Command {
     },
     SignIn(Tools),
     CancelSignIn,
+    /// Tries the saved sign-in again if it didn't work before, such as when the app
+    /// was started without a network.
+    ResumeSignIn,
     SignOut,
     LoadLive(LiveList),
     /// Asks which of these channels are live.
@@ -446,6 +449,11 @@ impl State {
             Command::CancelSignIn => {
                 self.stop_resuming();
                 self.sign_in.take().inspect(JoinHandle::abort);
+            }
+            Command::ResumeSignIn => {
+                if self.helix.is_none() && self.sign_in.is_none() {
+                    self.resume_session();
+                }
             }
             Command::SignOut => self.sign_out(None),
             Command::LoadLive(list) => {
