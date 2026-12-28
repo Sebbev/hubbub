@@ -978,6 +978,7 @@ impl State {
             self.account_tasks.push(tokio::spawn(eventsub::run(
                 self.ends.eventsub.clone(),
                 helix,
+                eventsub::RECHECK,
                 tx,
             )));
             let events = self.events.clone();

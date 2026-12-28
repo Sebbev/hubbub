@@ -387,6 +387,23 @@ fn only_moderators_can_moderate(cx: &mut TestAppContext) {
     app.write("/ban eve");
     app.keys("enter");
     assert!(app.moderated().is_empty());
+    let why = |app: &mut App| app.hub.read_with(app.cx, |hub, _| hub.no_moderating());
+    assert_eq!(why(&mut app), "You don't moderate this channel");
+
+    // The streamer makes the user a moderator while the app is open.
+    let bob = Channel { id: "78".into(), login: "bob".into() };
+    app.event(Event::ModQueue(ModEvent::Moderates { channels: vec![bob] }));
+    app.keys("enter");
+    assert_eq!(app.moderated().len(), 1);
+    app.event(Event::ModQueue(ModEvent::Moderates { channels: Vec::new() }));
+    app.write("/ban eve");
+    app.keys("enter");
+    assert!(app.moderated().is_empty());
+
+    // Without mod tools it is not the streamer's doing.
+    let scopes = CHAT_SCOPES.iter().map(|s| s.to_string()).collect();
+    app.event(Event::SignedIn(Account { id: "me".into(), login: "me".into(), scopes }));
+    assert_eq!(why(&mut app), "Turn on mod tools in Settings, Account first");
 }
 
 #[gpui::test]

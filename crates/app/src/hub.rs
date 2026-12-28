@@ -790,6 +790,15 @@ impl Hub {
         })
     }
 
+    /// Why the user can't moderate here.
+    pub fn no_moderating(&self) -> &'static str {
+        match self.account() {
+            Some(account) if account.can_moderate() => "You don't moderate this channel",
+            Some(_) => "Turn on mod tools in Settings, Account first",
+            None => "Sign in to moderate",
+        }
+    }
+
     pub fn moderate(
         &mut self,
         channel: &str,
@@ -1092,6 +1101,10 @@ impl Hub {
                 self.moderated = channels;
                 self.queue.clear();
                 self.queue_problem = None;
+            }
+            ModEvent::Moderates { channels } => {
+                self.queue.retain(|i| channels.iter().any(|c| c.id == i.channel().id));
+                self.moderated = channels;
             }
             ModEvent::Held(held) => self.enqueue(QueueItem::Held(held)),
             ModEvent::UnbanRequested(request) => self.enqueue(QueueItem::Unban(request)),

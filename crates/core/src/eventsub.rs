@@ -13,7 +13,8 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, watch},
+    task::JoinSet,
     time::{sleep, timeout},
 };
 use tokio_tungstenite::tungstenite::Message as Ws;
@@ -34,6 +35,10 @@ pub struct Held {
 pub enum ModEvent {
     /// (Re)connected; the queue is about to be filled from scratch.
     Reset {
+        channels: Vec<Channel>,
+    },
+    /// The user became a moderator somewhere, or no longer is one.
+    Moderates {
         channels: Vec<Channel>,
     },
     Held(Held),
@@ -92,13 +97,22 @@ const VOTES: [&str; 7] = [
 ];
 /// Twitch allows 300 subscriptions per connection. One each is for whispers,
 /// raids that go out and ad breaks.
-const MAX_CHANNELS: usize = (297 - FEED.len() - VOTES.len()) / SUBSCRIPTIONS.len();
+pub const MAX_CHANNELS: usize = (297 - FEED.len() - VOTES.len()) / SUBSCRIPTIONS.len();
 
-pub async fn run(url: String, helix: Helix, events: mpsc::UnboundedSender<ModEvent>) {
+/// How often to ask where the user moderates. Twitch only tells the streamer
+/// when someone becomes a moderator.
+pub const RECHECK: Duration = Duration::from_secs(30);
+
+pub async fn run(
+    url: String,
+    helix: Helix,
+    recheck: Duration,
+    events: mpsc::UnboundedSender<ModEvent>,
+) {
     let mut backoff = Duration::from_secs(2);
     while !events.is_closed() {
         let started = tokio::time::Instant::now();
-        if let Err(error) = session(&url, &helix, &events).await {
+        if let Err(error) = session(&url, &helix, recheck, &events).await {
             let _ = events.send(ModEvent::Problem(format!("Mod queue disconnected: {error:#}")));
             if helix.session.account.can_stream() {
                 let text = format!("Disconnected, so activity may be missing: {error:#}");
@@ -113,10 +127,17 @@ pub async fn run(url: String, helix: Helix, events: mpsc::UnboundedSender<ModEve
     }
 }
 
-async fn session(url: &str, helix: &Helix, events: &mpsc::UnboundedSender<ModEvent>) -> Result<()> {
+async fn session(
+    url: &str,
+    helix: &Helix,
+    recheck: Duration,
+    events: &mpsc::UnboundedSender<ModEvent>,
+) -> Result<()> {
     let (mut socket, _) = tokio_tungstenite::connect_async(url).await?;
     let mut quiet_limit = Duration::from_secs(30);
-    let mut subscribed = false;
+    let (session_id, id) = watch::channel(String::new());
+    // Stops with this connection.
+    let mut background = JoinSet::new();
     loop {
         let Some(frame) = timeout(quiet_limit, socket.next()).await? else {
             bail!("closed by Twitch")
@@ -133,16 +154,14 @@ async fn session(url: &str, helix: &Helix, events: &mpsc::UnboundedSender<ModEve
                 let keepalive =
                     payload["session"]["keepalive_timeout_seconds"].as_u64().unwrap_or(10);
                 quiet_limit = Duration::from_secs(keepalive + 10);
+                let new = payload["session"]["id"].as_str().unwrap_or_default().to_owned();
                 // After a reconnect message the old subscriptions carry over.
-                if !subscribed {
-                    subscribed = true;
-                    let id = payload["session"]["id"].as_str().unwrap_or_default().to_owned();
-                    let (helix, events) = (helix.clone(), events.clone());
+                if session_id.send_replace(new).is_empty() {
+                    let (helix, id, events) = (helix.clone(), id.clone(), events.clone());
                     // In the background, so keepalives are still read meanwhile.
-                    tokio::spawn(async move {
-                        if let Err(error) = subscribe_all(&helix, &id, &events).await {
-                            let _ = events.send(ModEvent::Problem(format!("Mod queue: {error:#}")));
-                        }
+                    background.spawn(async move {
+                        // Only fails when nobody listens any more.
+                        let _ = subscribe_all(&helix, id, recheck, &events).await;
                     });
                 }
             }
@@ -165,35 +184,71 @@ async fn session(url: &str, helix: &Helix, events: &mpsc::UnboundedSender<ModEve
 
 async fn subscribe_all(
     helix: &Helix,
-    session_id: &str,
+    session_id: watch::Receiver<String>,
+    recheck: Duration,
     events: &mpsc::UnboundedSender<ModEvent>,
 ) -> Result<()> {
+    let id = || session_id.borrow().clone();
     let account = &helix.session.account;
     let me = json!({"user_id": account.id});
     if account.can(WHISPERS)
-        && let Err(error) = helix.subscribe(session_id, "user.whisper.message", "1", me).await
+        && let Err(error) = helix.subscribe(&id(), "user.whisper.message", "1", me).await
     {
         events.send(ModEvent::Problem(format!("No whispers: {error:#}")))?;
     }
     if account.can_stream() {
-        events.send(ModEvent::Feed(follow_own(helix, session_id).await))?;
+        events.send(ModEvent::Feed(follow_own(helix, &id()).await))?;
     }
     if !account.can_moderate() {
         return Ok(());
     }
-    let mut channels = helix.moderated_channels().await?;
-    let total = channels.len();
-    channels.truncate(MAX_CHANNELS);
-    events.send(ModEvent::Reset { channels: channels.clone() })?;
-    if total > MAX_CHANNELS {
-        let text = format!("Mod queue covers {MAX_CHANNELS} of your {total} channels");
-        events.send(ModEvent::Problem(text))?;
+    // What was heard last, and which of those the queue covers.
+    let mut known: Option<Vec<Channel>> = None;
+    let mut covered: Vec<Channel> = Vec::new();
+    loop {
+        match helix.moderated_channels().await {
+            Ok(channels) if known.as_ref() != Some(&channels) => {
+                events.send(match known {
+                    None => ModEvent::Reset { channels: channels.clone() },
+                    Some(_) => ModEvent::Moderates { channels: channels.clone() },
+                })?;
+                covered.retain(|c| channels.contains(c));
+                let new: Vec<_> =
+                    channels.iter().filter(|c| !covered.contains(c)).cloned().collect();
+                let room = MAX_CHANNELS - covered.len();
+                if new.len() > room {
+                    let total = channels.len();
+                    let text = format!("Mod queue covers {MAX_CHANNELS} of your {total} channels");
+                    events.send(ModEvent::Problem(text))?;
+                }
+                let new = &new[..new.len().min(room)];
+                cover(helix, &id, new, events).await?;
+                covered.extend_from_slice(new);
+                known = Some(channels);
+            }
+            Err(error) if known.is_none() => {
+                events.send(ModEvent::Problem(format!("Mod queue: {error:#}")))?;
+            }
+            // The same as before, or no answer this time.
+            _ => {}
+        }
+        sleep(recheck).await;
     }
+}
+
+/// Adds these channels to the mod queue.
+async fn cover(
+    helix: &Helix,
+    session_id: &impl Fn() -> String,
+    channels: &[Channel],
+    events: &mpsc::UnboundedSender<ModEvent>,
+) -> Result<()> {
+    let me = &helix.session.account.id;
     let mut failed = Vec::new();
-    for channel in &channels {
+    for channel in channels {
         for (kind, version) in SUBSCRIPTIONS {
-            let about = json!({"broadcaster_user_id": channel.id, "moderator_user_id": account.id});
-            if let Err(error) = helix.subscribe(session_id, kind, version, about).await {
+            let about = json!({"broadcaster_user_id": channel.id, "moderator_user_id": me});
+            if let Err(error) = helix.subscribe(&session_id(), kind, version, about).await {
                 failed.push(format!("#{} ({error})", channel.login));
                 break;
             }

@@ -6,6 +6,7 @@ use crate::{
     ui::{self, Look},
 };
 use chat_core::{
+    eventsub::MAX_CHANNELS,
     logs::{self, LogEntry, Query},
     message::User,
 };
@@ -210,7 +211,7 @@ impl Render for QueuePanel {
         let waiting = hub.queue.len();
         let queue = if hub.streaming() { Vec::new() } else { hub.queue.clone() };
         let (problem, streaming) = (hub.queue_problem.clone(), hub.streaming());
-        let covered = hub.moderated.len();
+        let covered = hub.moderated.len().min(MAX_CHANNELS);
         self.picked = self.picked.min(queue.len().saturating_sub(1));
         let items = queue.iter().enumerate().map(|(ix, item)| {
             let picked = ix == self.picked;

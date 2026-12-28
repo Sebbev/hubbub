@@ -784,7 +784,8 @@ impl ChatPane {
             "d" | "b" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
                 if !self.can_moderate(cx) =>
             {
-                self.show_toast("You don't moderate this channel".into(), true, false, cx);
+                let why = self.hub.read(cx).no_moderating();
+                self.show_toast(why.into(), true, false, cx);
             }
             "d" => self.delete(&target, cx),
             "b" if self.hub.read(cx).settings.moderation.confirm_bans => {
@@ -1001,7 +1002,7 @@ impl ChatPane {
         };
         match known.who {
             Who::Moderator if !self.can_moderate(cx) => {
-                return Err("You don't moderate this channel".into());
+                return Err(self.hub.read(cx).no_moderating().into());
             }
             Who::Streamer if !self.hub.read(cx).runs_show(&self.login) => {
                 let mine = self.hub.read(cx).account().is_some_and(|a| a.login == self.login);

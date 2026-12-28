@@ -5,7 +5,7 @@ use chat_core::{
     activity::What,
     auth::{InMemory, Session, SignIn, TokenStore, Tokens, Tools},
     badges::Badge,
-    eventsub::ModEvent,
+    eventsub::{self, ModEvent},
     helix::{Ads, Category, ChatMode, Helix, LiveList, ModAction, ShowAction},
     irc::{self, IrcEvent},
     logs,
@@ -63,7 +63,19 @@ async fn http_mock(seen: Seen) -> String {
                 let call = format!("{} {}", words.next().unwrap(), words.next().unwrap());
                 let authorized = head.to_lowercase().contains("authorization: bearer good")
                     || head.to_lowercase().contains("authorization: oauth good");
-                let (status, answer) = answer(&call, &body, authorized);
+                let (status, mut answer) = answer(&call, &body, authorized);
+                // Here the user becomes a moderator for bob, and later stops being one for ann.
+                if call.contains("/changing/helix/moderation/channels") {
+                    let asked = |(c, _): &&(String, Value)| c.contains("/moderation/channels");
+                    let logins = match seen.lock().unwrap().iter().filter(asked).count() {
+                        0 | 1 => vec!["ann"],
+                        2 | 3 => vec!["bob", "ann"],
+                        _ => vec!["bob"],
+                    };
+                    let channel =
+                        |l| json!({"broadcaster_id": format!("id-{l}"), "broadcaster_login": l});
+                    answer = json!({"data": logins.into_iter().map(channel).collect::<Vec<_>>()});
+                }
                 let body = serde_json::from_str(&body).unwrap_or(Value::String(body));
                 seen.lock().unwrap().push((format!("{status} {call}"), body));
                 let answer = answer.to_string();
@@ -806,4 +818,56 @@ async fn sign_in_only_accepts_the_answer_to_its_own_request() {
     let session = Session::open(http.clone(), ends, "cid".into(), tokens, store).await.unwrap();
     let helix = Helix::new(http, format!("{base}/helix"), Arc::new(session));
     assert_eq!(helix.moderated_channels().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_new_moderator_is_noticed_without_reconnecting() {
+    let seen = Seen::default();
+    let base = http_mock(seen.clone()).await;
+    let socket = ws_mock(|_, mut ws| async move {
+        let welcome = json!({"metadata": {"message_type": "session_welcome"},
+                             "payload": {"session": {"id": "s1"}}});
+        ws.send(Ws::text(welcome.to_string())).await.unwrap();
+        while ws.next().await.is_some() {}
+    });
+    let socket = socket.await;
+    let ends = Endpoints { id: format!("{base}/oauth2"), ..Default::default() };
+    let tokens = Tokens { access: "good".into(), refresh: "next".into() };
+    let store = Arc::new(InMemory::with(tokens.clone()));
+    let http = reqwest::Client::new();
+    let session = Session::open(http.clone(), ends, "cid".into(), tokens, store).await.unwrap();
+    let helix = Helix::new(http, format!("{base}/changing/helix"), Arc::new(session));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let running = tokio::spawn(eventsub::run(socket, helix, Duration::from_millis(50), tx));
+
+    let mut lists = Vec::new();
+    timeout(Duration::from_secs(10), async {
+        while lists.len() < 3 {
+            let (first, channels) = match rx.recv().await.unwrap() {
+                ModEvent::Reset { channels } => (true, channels),
+                ModEvent::Moderates { channels } => (false, channels),
+                ModEvent::Problem(text) => panic!("{text}"),
+                _ => continue,
+            };
+            lists.push((first, channels.into_iter().map(|c| c.login).collect::<Vec<_>>()));
+        }
+    })
+    .await
+    .unwrap();
+    let list = |logins: &[&str]| logins.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    let expected = [
+        (true, list(&["me", "ann"])),
+        (false, list(&["me", "bob", "ann"])),
+        (false, list(&["me", "bob"])),
+    ];
+    assert_eq!(lists, expected, "said only when it changes");
+    let held = |id: &str| {
+        let seen = seen.lock().unwrap();
+        let about = |b: &Value| {
+            b["type"] == "automod.message.hold" && b["condition"]["broadcaster_user_id"] == id
+        };
+        seen.iter().filter(|(_, body)| about(body)).count()
+    };
+    assert_eq!([held("1"), held("id-ann"), held("id-bob")], [1, 1, 1], "each asked for once");
+    running.abort();
 }
