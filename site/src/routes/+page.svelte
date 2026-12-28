@@ -71,10 +71,39 @@
 					Hubbub is a chat app for {systems}. Open as many channels as you like and it keeps up,
 					even when everyone talks at once. Turn chat up and see.
 				</p>
-				{#if downloads.windows}
-					<a class="button" href="#get" onclick={() => track('get-it', { from: 'intro' })}>
-						Get it for {systems}
-					</a>
+				{#if downloads.windows && downloads.mac}
+					<!-- One of these shows. The script in app.html picks which. -->
+					<div class="offers">
+						<div class="any">
+							<a class="button" href="#get" onclick={() => track('get-it', { from: 'intro' })}>
+								Get it for {systems}
+							</a>
+							<p>For Windows 10 or newer, and Macs with an Apple chip.</p>
+						</div>
+						<div class="windows">
+							<a
+								class="button"
+								href={downloads.windows}
+								onclick={() => track('download', { system: 'windows', from: 'intro' })}
+							>
+								Get it for Windows
+							</a>
+							<p>
+								<a href="#get">Also for Mac</a>. If Windows warns about the installer,
+								<a href="#get">do this</a>.
+							</p>
+						</div>
+						<div class="mac">
+							<a
+								class="button"
+								href={downloads.mac}
+								onclick={() => track('download', { system: 'mac', from: 'intro' })}
+							>
+								Get it for Mac
+							</a>
+							<p>For Apple chips, M1 or newer. <a href="#get">Also for Windows</a>.</p>
+						</div>
+					</div>
 				{/if}
 			</div>
 		</div>
@@ -202,8 +231,26 @@
 	.intro p {
 		font-size: 1.12rem;
 	}
-	.intro .button {
+	.offers {
+		display: grid;
 		margin-top: 1.2rem;
+	}
+	/* On top of each other, so the page is as tall whichever one shows. */
+	.offers > div {
+		grid-area: 1 / 1;
+	}
+	.offers p {
+		margin-top: 0.7rem;
+		font-size: 0.92rem;
+	}
+	.windows,
+	.mac,
+	:global([data-system]) .any {
+		visibility: hidden;
+	}
+	:global([data-system='windows']) .windows,
+	:global([data-system='mac']) .mac {
+		visibility: visible;
 	}
 	.measured {
 		max-width: 44rem;

@@ -4,6 +4,17 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="text-scale" content="scale" />
+		<script>
+			// Lets the front page offer the right download, before anything is drawn. It stays here in the
+			// browser. An iPad says it is a Mac, but no Mac has a touch screen.
+			{
+				const { userAgent, maxTouchPoints } = navigator;
+				if (/Windows NT 10/.test(userAgent) && !/Xbox/.test(userAgent))
+					document.documentElement.dataset.system = 'windows';
+				else if (/Macintosh/.test(userAgent) && maxTouchPoints < 2)
+					document.documentElement.dataset.system = 'mac';
+			}
+		</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">
