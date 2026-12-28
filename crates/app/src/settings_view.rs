@@ -77,6 +77,17 @@ pub struct SettingsView {
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
 
+/// Those in the title bar that can be hidden, by the name of their shortcut, and
+/// when they show. The one for the settings always stays.
+const BUTTONS: [(&str, &str); 6] = [
+    ("stream", "Only with the streamer tools on"),
+    ("live", ""),
+    ("search", ""),
+    ("mentions", ""),
+    ("notes", "Only once you have written a note"),
+    ("mod_queue", "Only for moderators"),
+];
+
 fn this_computer() -> gpui::OperatingSystem {
     if cfg!(target_os = "macos") {
         gpui::OperatingSystem::Mac
@@ -435,6 +446,32 @@ impl SettingsView {
             .child(ui::setting("Timestamps", "", self.toggle("stamps", a.timestamps, |s, on| s.appearance.timestamps = on), &p))
             .child(ui::setting("Badges", "", self.toggle("badges", a.badges, |s, on| s.appearance.badges = on), &p))
             .child(ui::setting("Striped rows", "", self.toggle("stripes", a.alternate_rows, |s, on| s.appearance.alternate_rows = on), &p))
+            .child(
+                div()
+                    .pt(px(18.))
+                    .pb(px(4.))
+                    .child(div().font_weight(FontWeight::BOLD).child("Buttons at the top"))
+                    .child(div().text_size(px(12.)).text_color(p.dim).child(
+                        "What you turn off here still opens with its shortcut",
+                    )),
+            )
+            .children(BUTTONS.iter().filter_map(|(id, hint)| {
+                let shortcut = SHORTCUTS.iter().find(|s| s.id == *id)?;
+                let keys = pretty(current(&hub.settings, shortcut));
+                let hint = if hint.is_empty() { keys } else { format!("{keys}. {hint}") };
+                let shown = !a.hidden_buttons.contains(*id);
+                let hub = self.hub.clone();
+                let switch = Switch::new(SharedString::from(format!("show-{id}"))).small().checked(shown);
+                let switch = switch.on_click(move |on, _, cx| {
+                    hub.update(cx, |hub, cx| {
+                        hub.change(cx, |s| {
+                            let hidden = &mut s.appearance.hidden_buttons;
+                            if *on { hidden.remove(*id) } else { hidden.insert(id.to_string()) };
+                        });
+                    });
+                });
+                Some(ui::setting(shortcut.label, hint, switch, &p))
+            }))
             .child(div().pt(px(12.)).text_size(px(12.)).text_color(p.dim).child(format!(
                 "Make your own theme: put a file such as mine.toml in {folder}. Example: accent = \"#ff8800\""
             )))

@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -83,6 +83,8 @@ pub struct Appearance {
     pub badges: bool,
     pub alternate_rows: bool,
     pub animation: Animation,
+    /// Buttons left out of the title bar, by the name of their shortcut.
+    pub hidden_buttons: BTreeSet<String>,
 }
 
 impl Default for Appearance {
@@ -97,6 +99,7 @@ impl Default for Appearance {
             badges: true,
             alternate_rows: false,
             animation: Animation::Always,
+            hidden_buttons: BTreeSet::new(),
         }
     }
 }
@@ -233,7 +236,7 @@ pub struct Tab {
 }
 
 impl Workspace {
-    pub fn channels(&self) -> std::collections::BTreeSet<String> {
+    pub fn channels(&self) -> BTreeSet<String> {
         let tabbed = self.tabs.iter().flat_map(|t| t.columns.iter().flatten());
         tabbed.chain(&self.popouts).cloned().collect()
     }

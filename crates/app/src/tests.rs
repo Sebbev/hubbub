@@ -1823,6 +1823,7 @@ fn a_user_card_moves_and_gets_its_own_window(cx: &mut TestAppContext) {
 
     // A dialog is above it.
     app.keys("main-t");
+    assert!(app.at("dialog").is_some());
     let over = app.at("card-grip").unwrap().center();
     app.cx.simulate_click(over, Modifiers::default());
     assert!(app.at("dialog").is_none(), "a click beside the dialog closes that");
@@ -1973,6 +1974,86 @@ fn text_in_the_chat_can_be_selected(cx: &mut TestAppContext) {
     let text = copied(&mut app);
     assert!(text.starts_with("bob: hello there\neve: hi\n"), "{text}");
     assert_eq!(text.lines().count(), newest as usize);
+}
+
+#[gpui::test]
+fn the_middle_button_scrolls(cx: &mut TestAppContext) {
+    let mut app = start("glide", &[&["ann"]], cx);
+    app.sign_in();
+    for n in 0..150 {
+        app.say("ann", &n.to_string(), "bob", &format!("number {n}"));
+    }
+    app.draw();
+    let (middle, none) = (MouseButton::Middle, Modifiers::default());
+    let pane = app.pane();
+    let first = |app: &mut App| {
+        app.draw();
+        pane.read_with(app.cx, |pane, _| pane.first_drawn())
+    };
+    let wait = |app: &mut App| {
+        for _ in 0..30 {
+            app.cx.executor().advance_clock(std::time::Duration::from_millis(16));
+            app.draw();
+        }
+    };
+    let row = pane.read_with(app.cx, |pane, _| pane.drawn(140));
+    let from = row.center();
+    let (up, down) = (from - point(px(0.), px(100.)), from + point(px(0.), px(300.)));
+    let end = first(&mut app);
+
+    // A click, and it goes on until the next one.
+    app.cx.simulate_mouse_down(from, middle, none);
+    app.cx.simulate_mouse_up(from, middle, none);
+    assert!(app.at("glide").is_some());
+    wait(&mut app);
+    assert_eq!(first(&mut app), end, "nothing moves before the mouse does");
+    app.cx.simulate_mouse_move(up, None, none);
+    wait(&mut app);
+    let higher = first(&mut app);
+    assert!(higher < end, "{higher} {end}");
+    app.cx.simulate_click(up, none);
+    assert!(app.at("glide").is_none());
+    wait(&mut app);
+    let still = first(&mut app);
+    app.say("ann", "150", "bob", "one more");
+    wait(&mut app);
+    assert_eq!(first(&mut app), still, "stays while reading");
+
+    // Held down it ends with the button, and at the bottom the chat goes on.
+    app.cx.simulate_mouse_down(from, middle, none);
+    app.cx.simulate_mouse_move(down, middle, none);
+    for _ in 0..5 {
+        wait(&mut app);
+    }
+    app.cx.simulate_mouse_up(down, middle, none);
+    assert!(app.at("glide").is_none());
+    assert!(!pane.read_with(app.cx, |pane, _| pane.stands_still()), "follows again");
+
+    // Escape ends it too.
+    app.cx.simulate_mouse_down(from, middle, none);
+    app.cx.simulate_mouse_up(from, middle, none);
+    app.keys("escape");
+    assert!(app.at("glide").is_none());
+}
+
+#[gpui::test]
+fn buttons_in_the_title_bar_can_be_hidden(cx: &mut TestAppContext) {
+    let mut app = start("buttons", &[&["ann"]], cx);
+    app.sign_in();
+    app.draw();
+    assert!(app.at("live").is_some() && app.at("queue").is_some());
+    app.hub.update(app.cx, |hub, cx| {
+        hub.change(cx, |s| s.appearance.hidden_buttons = set(&["live", "mod_queue"]));
+    });
+    assert!(app.at("live").is_none() && app.at("queue").is_none());
+    let saved = fs::read_to_string(Paths::under(&app.home).settings).unwrap();
+    assert!(saved.contains("mod_queue"), "{saved}");
+    // The shortcut still works.
+    let wide = app.at("grab-ann").unwrap().size.width;
+    app.keys("main-shift-u");
+    assert!(app.at("grab-ann").unwrap().size.width < wide, "the queue is beside them");
+    app.hub.update(app.cx, |hub, cx| hub.change(cx, |s| s.appearance.hidden_buttons = set(&[])));
+    assert!(app.at("live").is_some() && app.at("queue").is_some());
 }
 
 #[gpui::test]

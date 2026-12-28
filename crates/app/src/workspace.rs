@@ -856,6 +856,7 @@ impl Workspace {
             let shortcut = SHORTCUTS.iter().find(|s| s.id == id).expect("known shortcut");
             format!("{} ({})", shortcut.label, pretty(current(&hub.settings, shortcut)))
         };
+        let shows = |id: &str| !hub.settings.appearance.hidden_buttons.contains(id);
         // The title bar moves the window with any press that reaches it, and on
         // Windows the system decides that before the app hears of the press. So
         // whatever can be clicked in here has to cover the bar, not just handle it.
@@ -884,7 +885,7 @@ impl Workspace {
                         ),
                 )
             })
-            .when(streams, |d| {
+            .when(streams && shows("stream"), |d| {
                 d.child(
                     ui::icon_button("stream", "clapperboard", keys("stream"), &p)
                         .when(unseen > 0, |d| {
@@ -897,15 +898,16 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.show_stream(window, cx))),
                 )
             })
-            .child(
+            .children(shows("live").then(|| {
                 ui::icon_button("live", "radio", keys("live"), &p)
-                    .on_click(cx.listener(|this, _, window, cx| this.show_live(window, cx))),
-            )
-            .child(
+                    .debug_selector(|| "live".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.show_live(window, cx)))
+            }))
+            .children(shows("search").then(|| {
                 ui::icon_button("search", "search", keys("search"), &p)
-                    .on_click(cx.listener(|this, _, window, cx| this.show_search(window, cx))),
-            )
-            .child(
+                    .on_click(cx.listener(|this, _, window, cx| this.show_search(window, cx)))
+            }))
+            .children(shows("mentions").then(|| {
                 ui::icon_button("mentions", "at-sign", keys("mentions"), &p)
                     .when(mentions > 0, |d| {
                         d.w_auto().px(px(5.)).gap(px(4.)).child(ui::count_badge(
@@ -914,19 +916,20 @@ impl Workspace {
                             p.background,
                         ))
                     })
-                    .on_click(cx.listener(|this, _, window, cx| this.show_mentions(window, cx))),
-            )
+                    .on_click(cx.listener(|this, _, window, cx| this.show_mentions(window, cx)))
+            }))
             // Only for those who write notes, and not on stream.
-            .when(!hub.streaming() && !hub.noted().is_empty(), |d| {
+            .when(shows("notes") && !hub.streaming() && !hub.noted().is_empty(), |d| {
                 d.child(
                     ui::icon_button("notes", "sticky-note", keys("notes"), &p)
                         .debug_selector(|| "notes".into())
                         .on_click(cx.listener(|this, _, window, cx| this.show_notes(window, cx))),
                 )
             })
-            .when(moderates, |d| {
+            .when(moderates && shows("mod_queue"), |d| {
                 d.child(
                     ui::icon_button("queue", "shield", keys("mod_queue"), &p)
+                        .debug_selector(|| "queue".into())
                         .when(queued > 0, |d| {
                             d.w_auto().px(px(5.)).gap(px(4.)).child(ui::count_badge(
                                 queued,

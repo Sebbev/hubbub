@@ -23,11 +23,11 @@ use chat_core::{
 };
 use gpui::{
     Anchor, AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context,
-    DispatchPhase, Entity, EventEmitter, FocusHandle, Focusable, FollowMode, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity,
-    Window, anchored, deferred, div, list, prelude::FluentBuilder, px, relative,
+    CursorStyle, DispatchPhase, Entity, EventEmitter, FocusHandle, Focusable, FollowMode,
+    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, WeakEntity, Window, anchored, deferred, div, list, prelude::FluentBuilder, px, relative,
 };
 use gpui_component::{
     Sizable,
@@ -62,6 +62,26 @@ struct Toast {
     id: u64,
 }
 
+/// Scrolling by how far the mouse is from where the middle button went down.
+struct Glide {
+    from: Point<Pixels>,
+    now: Point<Pixels>,
+    /// The button is still down, so letting go can end it.
+    holding: bool,
+}
+
+/// This close to where it began, nothing moves.
+const STILL: Pixels = px(12.);
+
+impl Glide {
+    /// How far to scroll each time.
+    fn step(&self) -> Pixels {
+        let far = self.now.y - self.from.y;
+        let past = (far.abs() - STILL).max(px(0.)) / 6.;
+        past.min(px(80.)) * far.signum()
+    }
+}
+
 pub struct ChatPane {
     hub: Entity<Hub>,
     pub login: String,
@@ -89,6 +109,7 @@ pub struct ChatPane {
     hover: Option<(String, Point<Pixels>)>,
     hovered_row: Option<Rc<Row>>,
     press: Option<Press>,
+    glide: Option<Glide>,
     /// Where the last click was. The chat may have moved before the next one.
     clicked: Option<Place>,
     selection: Option<Selection>,
@@ -107,6 +128,7 @@ pub struct ChatPane {
     _subscriptions: Vec<Subscription>,
     _card: Option<Subscription>,
     _edge: Option<Task<()>>,
+    _glide: Option<Task<()>>,
 }
 
 impl EventEmitter<PaneEvent> for ChatPane {}
@@ -188,6 +210,11 @@ impl ChatPane {
         let subscriptions = vec![
             cx.observe(&channel, |_, _, cx| cx.notify()),
             cx.observe(&hub, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.stop_gliding(cx);
+                }
+            }),
             cx.subscribe(&hub, |this, _, event, cx| {
                 if let HubEvent::Notice { channel, text, failed, can_undo } = event
                     && *channel == this.login
@@ -231,6 +258,7 @@ impl ChatPane {
             hover: None,
             hovered_row: None,
             press: None,
+            glide: None,
             clicked: None,
             selection: None,
             held: false,
@@ -246,6 +274,7 @@ impl ChatPane {
             _subscriptions: subscriptions,
             _card: None,
             _edge: None,
+            _glide: None,
         }
     }
 
@@ -401,6 +430,9 @@ impl ChatPane {
     }
 
     fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(glide) = &mut self.glide {
+            glide.now = event.position;
+        }
         let Some(press) = &mut self.press else { return };
         if event.pressed_button != Some(MouseButton::Left) {
             // It was let go outside the window.
@@ -573,6 +605,11 @@ impl ChatPane {
     }
 
     #[cfg(test)]
+    pub fn first_drawn(&self) -> u64 {
+        self.drawn.borrow().iter().map(|drawn| drawn.number).min().unwrap()
+    }
+
+    #[cfg(test)]
     pub fn user_card(&self) -> Option<&Entity<UserCard>> {
         self.card.as_ref()
     }
@@ -668,6 +705,9 @@ impl ChatPane {
     }
 
     fn target_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.stop_gliding(cx) {
+            return;
+        }
         if self.target.is_none() && event.keystroke.key == "escape" && self.let_go_in_card(cx) {
             return;
         }
@@ -1125,7 +1165,9 @@ impl ChatPane {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.suggestions.is_empty() {
+        if self.stop_gliding(cx) {
+            // The rest stays.
+        } else if !self.suggestions.is_empty() {
             self.suggestions.clear();
         } else if self.picker.take().is_some() {
             // Only the picker closes.
@@ -1339,19 +1381,84 @@ impl ChatPane {
         .size_full()
     }
 
+    // Scrolling with the middle button
+
+    fn glide(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let at = event.position;
+        self.glide = Some(Glide { from: at, now: at, holding: true });
+        (self.menu, self.hover) = (None, None);
+        self._glide = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                let more = this.update(cx, |this, cx| {
+                    let Some(step) = this.glide.as_ref().map(Glide::step) else { return false };
+                    // At the newest message there is nothing further down.
+                    if step < px(0.) || (step > px(0.) && !this.list.is_following_tail()) {
+                        this.leave_end();
+                        this.list.scroll_by(step);
+                        cx.notify();
+                    }
+                    true
+                });
+                if !more.unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    /// Whether it was.
+    fn stop_gliding(&mut self, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        self.glide.take().is_some()
+    }
+
     /// Hears about the mouse everywhere, since a drag may leave the chat.
     fn mouse(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (moved, released) = (cx.weak_entity(), cx.weak_entity());
+        let gliding = self.glide.as_ref().map(|_| (cx.weak_entity(), cx.weak_entity()));
         let listen = move |_, _, window: &mut Window, _: &mut App| {
+            if let Some((pressed, turned)) = gliding {
+                window.set_window_cursor_style(CursorStyle::ResizeUpDown);
+                // The press that ends it does nothing else.
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                    let stop = |pane: &mut Self, cx: &mut Context<Self>| pane.stop_gliding(cx);
+                    if phase == DispatchPhase::Capture && pressed.update(cx, stop).unwrap_or(false)
+                    {
+                        cx.stop_propagation();
+                    }
+                });
+                window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        turned.update(cx, |pane, cx| pane.stop_gliding(cx)).ok();
+                    }
+                });
+            }
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     moved.update(cx, |pane, cx| pane.moved(event, window, cx)).ok();
                 }
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                    released.update(cx, |pane, cx| pane.released(window, cx)).ok();
+                if phase != DispatchPhase::Capture {
+                    return;
                 }
+                released
+                    .update(cx, |pane, cx| match event.button {
+                        MouseButton::Left => pane.released(window, cx),
+                        MouseButton::Middle => {
+                            // Held and moved, or clicked and still going.
+                            if pane.glide.as_ref().is_some_and(|g| g.holding && g.step() != px(0.))
+                            {
+                                pane.stop_gliding(cx);
+                            } else if let Some(glide) = &mut pane.glide {
+                                glide.holding = false;
+                            }
+                        }
+                        _ => {}
+                    })
+                    .ok();
             });
         };
         gpui::canvas(|_, _, _| (), listen).absolute().size(px(0.))
@@ -1708,6 +1815,22 @@ impl ChatPane {
                     .into_any_element(),
             );
         }
+        if let Some(glide) = &self.glide {
+            let (size, half) = (px(28.), px(14.));
+            let mark = div()
+                .debug_selector(|| "glide".into())
+                .size(size)
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(p.raised.opacity(0.9))
+                .border_1()
+                .border_color(p.border)
+                .child(ui::icon("move-vertical", p.text));
+            let at = glide.from - gpui::point(half, half);
+            layers.push(deferred(anchored().position(at).child(mark)).into_any_element());
+        }
         if self.options {
             layers.push(
                 deferred(div().absolute().top(px(4.)).right(px(6.)).child(self.options(cx)))
@@ -1808,6 +1931,10 @@ impl Render for ChatPane {
                     .key_context("Picking")
                     .track_focus(&self.target_focus)
                     .on_key_down(cx.listener(Self::target_key))
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(|this, event, _, cx| this.glide(event, cx)),
+                    )
                     .on_hover(cx.listener(|this, inside, _, cx| {
                         if !inside {
                             this.hover = None;
