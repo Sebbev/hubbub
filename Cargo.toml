@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/core", "crates/app", "crates/player", "crates/player_link", "crates/stress"]
+exclude = ["third_party"]
 
 [workspace.package]
 edition = "2024"
@@ -14,3 +15,8 @@ rust-version = "1.100"
 debug = "line-tables-only"
 # Only this project's own code is rebuilt after an edit.
 incremental = true
+
+# GPUI needs this version, which crashes a Mac with a Touch Bar when a window closes.
+# The copy has the fix from 0.27.2. Can go once GPUI uses that or a newer one.
+[patch.crates-io]
+accesskit_macos = { path = "third_party/accesskit_macos" }
