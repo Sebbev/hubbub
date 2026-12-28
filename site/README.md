@@ -10,6 +10,10 @@ A few prerendered pages, made with SvelteKit.
 The download buttons appear once `src/lib/site.ts` has the installers' addresses. The
 pictures in `src/lib/assets` were taken with the stand-in for Twitch (see the main README).
 
+The version on the download button changes by itself: publishing a release runs
+`.github/workflows/site-version.yml`, which commits the new number to `main`. It fails if the
+release lacks `HubbubSetup.exe` or `Hubbub.dmg`. Add the file, then run it again by hand.
+
 To serve a copy at another address, build it with `ORIGIN=https://example.com`. Its link
 previews then work, and it asks search engines to stay away.
 

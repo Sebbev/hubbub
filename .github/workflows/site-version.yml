@@ -1,0 +1,54 @@
+name: Website version
+
+# Puts the newest release's version on the website's download button. The push makes the host
+# publish the website again.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: site-version
+
+jobs:
+  update:
+    if: ${{ github.event_name != 'release' || !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Pinned to a commit, since a tag can be moved.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Update the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Not from the event: the download links also follow the newest release.
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
+          TAG=$(jq -r .tag_name <<<"$release")
+          FILES=$(jq -r '.assets[].name' <<<"$release")
+          export TAG FILES
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Twice, in case someone else pushes at the same moment.
+          for try in 1 2; do
+            git fetch origin main
+            git checkout -B main origin/main
+            bash site/scripts/set-version.sh site/src/lib/site.ts
+            if git diff --quiet; then
+              echo "Nothing to change"
+              exit 0
+            fi
+            git commit -m "Say ${TAG#v} on the website" -- site/src/lib/site.ts
+            if git push origin main; then
+              exit 0
+            fi
+          done
+          echo "::error::Could not push to main"
+          exit 1

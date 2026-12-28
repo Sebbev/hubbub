@@ -9,7 +9,7 @@ export const listed = origin === home;
 /** Where the code is. */
 export const code = 'https://github.com/Sebbev/hubbub';
 
-/** The newest release. Change it here with every release. */
+/** The newest release. A workflow changes this when one is published, so keep it on one line. */
 export const version = '0.5.0';
 
 /** Put the address of each installer here once it is published. These always give the newest. */
