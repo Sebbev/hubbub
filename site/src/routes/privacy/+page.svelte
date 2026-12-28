@@ -5,13 +5,17 @@
 
 <Seo
 	title="Privacy | Hubbub"
-	description="What Hubbub keeps on your computer and which services it talks to. There is no Hubbub account and no Hubbub server that receives your chats."
+	description="What Hubbub keeps on your computer or iPhone and which services it talks to. There is no Hubbub account and no Hubbub server that receives your chats."
 />
 
 <Article title="Privacy">
 	<p>
 		There is no Hubbub account, and no server of ours that your chats pass through. The app talks to
 		Twitch directly.
+	</p>
+	<p>
+		The next two parts are about Hubbub for Windows and Mac. The iPhone test version differs in some
+		ways, and has <a href="#iphone">a part of its own</a>.
 	</p>
 
 	<h2>What stays on your computer</h2>
@@ -45,6 +49,33 @@
 			nothing is sent until you press the button on that page.
 		</li>
 	</ul>
+
+	<h2 id="iphone">On the iPhone</h2>
+	<p>
+		Hubbub for iPhone is an early test version. There is no Hubbub account or server of ours there
+		either. These things stay on your phone:
+	</p>
+	<ul>
+		<li>Your settings and your list of channels, in the app's own storage.</li>
+		<li>
+			Chat logs, also in the app's own storage. They are always on and are kept for 90 days. The app
+			has no setting for this yet.
+		</li>
+		<li>
+			Your sign-in. You approve Hubbub on Twitch's page, and the key Twitch gives back is stored in
+			the iPhone's Keychain, for that phone only.
+		</li>
+		<li>The player's cookies, kept apart from Safari's.</li>
+	</ul>
+	<p>
+		The app talks to Twitch, BetterTTV, FrankerFaceZ, 7TV and api.ivr.fi for the same things as on
+		the computer. The three emote services can't be turned off there yet. It doesn't ask GitHub for
+		new versions, because updates come through Apple's TestFlight.
+	</p>
+	<p>
+		Apple gives us crash reports, numbers on how the test version is used, and any feedback you send
+		through TestFlight. That comes from TestFlight, not from Hubbub itself.
+	</p>
 
 	<h2>This website</h2>
 	<p>
