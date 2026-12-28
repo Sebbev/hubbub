@@ -43,7 +43,12 @@ use chat_core::{
 };
 use gpui::{App, AssetSource, Menu, MenuItem, QuitMode, SharedString};
 use hub::Hub;
-use std::{borrow::Cow, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    borrow::Cow,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 macro_rules! icons {
     ($($name:literal)*) => {
@@ -132,8 +137,12 @@ fn main() {
         cx.spawn({
             let hub = hub.clone();
             async move |cx| {
+                let mut naps = system::Naps::new(SystemTime::now());
                 loop {
                     cx.background_executor().timer(Duration::from_secs(2)).await;
+                    if naps.woke(SystemTime::now()) {
+                        hub.read_with(cx, |hub, _| hub.check_connection());
+                    }
                     hub.update(cx, |hub, cx| hub.reload_if_changed(cx));
                 }
             }

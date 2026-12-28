@@ -1,4 +1,22 @@
-//! Which system this is, for people who report a problem.
+//! Which system this is, for people who report a problem, and whether it slept.
+
+use std::time::{Duration, SystemTime};
+
+/// Notices that the computer has slept, from being asked every few seconds.
+pub struct Naps(SystemTime);
+
+impl Naps {
+    pub fn new(now: SystemTime) -> Self {
+        Self(now)
+    }
+
+    /// Whether much more time has passed since the last call than while awake.
+    /// The clock on the wall, because the others can stand still during sleep.
+    pub fn woke(&mut self, now: SystemTime) -> bool {
+        let since = now.duration_since(std::mem::replace(&mut self.0, now));
+        since.is_ok_and(|time| time > Duration::from_secs(15))
+    }
+}
 
 /// Such as "Windows 10.0.26100" (which is Windows 11) or "macOS 15.2".
 pub fn name() -> String {
@@ -51,10 +69,22 @@ fn version() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_gap_means_the_computer_slept() {
+        let start = SystemTime::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut naps = Naps::new(start);
+        let woke = [2, 4, 3604, 3606, 3600, 3602].map(|seconds| naps.woke(at(seconds)));
+        // The clock being set back is no sleep.
+        assert_eq!(woke, [false, false, true, false, false, false]);
+    }
+
     #[test]
     #[cfg(any(windows, target_os = "macos"))]
     fn knows_its_version() {
-        let name = super::name();
+        let name = name();
         let version = name.split_once(' ').expect("a version").1;
         assert!(version.split('.').all(|part| part.parse::<u32>().is_ok()), "{name}");
     }

@@ -599,6 +599,14 @@ impl Hub {
         cx.refresh_windows();
     }
 
+    /// After sleep the connection to chat is often dead without anyone having closed it.
+    pub fn check_connection(&self) {
+        // Without a chat there is no connection, and the check would hit the next one.
+        if !self.channels.is_empty() {
+            self.command(Command::CheckConnection);
+        }
+    }
+
     // Channels going live
 
     pub fn check_live(&self) {

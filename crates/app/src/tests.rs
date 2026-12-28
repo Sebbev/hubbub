@@ -577,6 +577,20 @@ fn popping_out_never_disconnects(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_connection_is_only_checked_with_a_chat_open(cx: &mut TestAppContext) {
+    let app = start("checks", &[], cx);
+    for (chats, checks) in [(vec![], 0), (vec!["ann".to_owned()], 1)] {
+        app.hub.update(app.cx, |hub, cx| {
+            hub.change(cx, |s| s.workspace.tabs = vec![Tab { columns: vec![chats] }]);
+            hub.check_connection();
+        });
+        let sent = app.sent.borrow_mut().drain(..).collect::<Vec<_>>();
+        let asked = sent.iter().filter(|c| matches!(c, Command::CheckConnection)).count();
+        assert_eq!(asked, checks);
+    }
+}
+
+#[gpui::test]
 fn chats_keep_running_with_the_window_closed(cx: &mut TestAppContext) {
     let mut app = start("background", &[&["ann"]], cx);
     app.sign_in();
