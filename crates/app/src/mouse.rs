@@ -1,7 +1,7 @@
 //! Where the mouse is while the system moves a window, when no window hears about it.
 //! Only Windows tells so far.
 
-use gpui::{Pixels, Point, Window};
+use gpui::{App, Pixels, Point, Window};
 #[cfg(windows)]
 use gpui::{point, px};
 
@@ -64,6 +64,36 @@ pub fn over(window: &Window, own: Option<isize>) -> Option<Point<Pixels>> {
     Some(point(px(at.x as f32 / scale), px(at.y as f32 / scale)))
 }
 
+/// Moves a window to where the mouse is, or as far from it as `beside` says.
+#[cfg(windows)]
+pub fn bring(window: Option<isize>, beside: Point<Pixels>, cx: &mut App) {
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        UI::{
+            HiDpi::GetDpiForWindow,
+            WindowsAndMessaging::{
+                GetCursorPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+            },
+        },
+    };
+    let Some(window) = window else { return };
+    // Moving a window tells it so at once, and it can't listen while the app is busy here.
+    cx.spawn(async move |_| {
+        let mut at = POINT { x: 0, y: 0 };
+        let flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER;
+        // SAFETY: `at` outlives the call, and a window that is gone only makes them fail.
+        unsafe {
+            let scale = GetDpiForWindow(window as _) as f32 / 96.;
+            if GetCursorPos(&mut at) != 0 {
+                let x = at.x + (f32::from(beside.x) * scale) as i32;
+                let y = at.y + (f32::from(beside.y) * scale) as i32;
+                SetWindowPos(window as _, std::ptr::null_mut(), x, y, 0, 0, flags);
+            }
+        }
+    })
+    .detach();
+}
+
 /// Many windows count as visible but are not on the screen, or let the mouse through.
 #[cfg(windows)]
 fn hidden(window: windows_sys::Win32::Foundation::HWND) -> bool {
@@ -110,6 +140,9 @@ pub fn held() -> bool {
 pub fn over(_: &Window, _: Option<isize>) -> Option<Point<Pixels>> {
     None
 }
+
+#[cfg(not(windows))]
+pub fn bring(_: Option<isize>, _: Point<Pixels>, _: &mut App) {}
 
 #[cfg(not(windows))]
 pub fn veil(_: Option<isize>, _: bool) {}

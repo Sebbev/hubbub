@@ -2,9 +2,10 @@
 
 use crate::{
     ghost,
-    hub::{Hub, HubEvent},
+    hub::{Carried, Hub, HubEvent},
     keys::*,
     live::LivePanel,
+    mouse,
     my_stream::StreamPanel,
     pane::{ChatPane, PaneEvent},
     panels::{MentionsPanel, NotesPanel, QueuePanel, SearchPanel, ShowUser},
@@ -168,6 +169,7 @@ impl Workspace {
                 if !window.is_window_active() {
                     this.leaving = None;
                     ghost::hide(cx);
+                    this.settle(false, window, cx);
                 }
             }),
             cx.on_release(|this, cx| {
@@ -616,6 +618,48 @@ impl Workspace {
         cx.defer(move |cx| {
             old.map(|old| old.update(cx, |_, window, _| window.remove_window()).ok());
         });
+    }
+
+    /// Gives a chat that was dragged out its window at once, to follow the mouse.
+    fn tear_off(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.tabs.iter().flat_map(TabView::panes).find(|p| p.entity_id() == id);
+        let Some(login) = pane.map(|p| p.read(cx).login.clone()) else { return };
+        self.leaving = None;
+        self.set_landing(None, cx);
+        self.hub.update(cx, |hub, _| {
+            hub.carried = Some(Carried { login, raw: None, back: false });
+        });
+        let at = window.bounds().origin + window.mouse_position();
+        self.pop_out(id, Some(at), window, cx);
+        cx.notify();
+    }
+
+    /// Takes the chat along that has its own window already. Back in this one it
+    /// can become a tab or a split again.
+    fn fly(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(login) = self.hub.read(cx).carried.as_ref().map(|c| c.login.clone()) else {
+            return;
+        };
+        let back = Bounds::new(Point::default(), window.viewport_size()).contains(&at);
+        let chat = back.then(|| (login, window.bounds().origin + at));
+        self.incoming(chat, window, cx);
+        windows::carry(back, cx);
+    }
+
+    /// Lets go of that chat, here or as the window that it is.
+    fn settle(&mut self, dock: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(carried) = self.hub.update(cx, |hub, _| hub.carried.take()) else { return };
+        if dock && carried.back {
+            return self.dock(&carried.login, window, cx);
+        }
+        self.incoming(None, window, cx);
+        mouse::veil(carried.raw, false);
+        let own = self.hub.read(cx).popouts.get(&carried.login).copied();
+        if let Some(own) = own.filter(|_| dock) {
+            cx.defer(move |cx| {
+                own.update(cx, |_, window, _| window.activate_window()).ok();
+            });
+        }
     }
 
     /// The chats that were dragged out of the window.
@@ -1466,6 +1510,10 @@ impl Render for Workspace {
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                     this.update(cx, |this, cx| {
+                        if this.hub.read(cx).carried.is_some() {
+                            this.fly(event.position, window, cx);
+                            return this.settle(true, window, cx);
+                        }
                         let inside = Bounds::new(Point::default(), window.viewport_size());
                         if inside.contains(&event.position) {
                             this.leaving = None;
@@ -1532,6 +1580,13 @@ impl Render for Workspace {
             .key_context("Workspace")
             .track_focus(&self.focus)
             .on_drag_move(cx.listener(|this, drag: &DragMoveEvent<Dragged>, window, cx| {
+                if this.hub.read(cx).carried.is_some() {
+                    // Something else got to know that the button was let go.
+                    if drag.event.pressed_button != Some(MouseButton::Left) {
+                        return this.settle(false, window, cx);
+                    }
+                    return this.fly(drag.event.position, window, cx);
+                }
                 let inside = Bounds::new(Point::default(), window.viewport_size());
                 let what = drag.drag(cx).what;
                 let leaving = (!inside.contains(&drag.event.position)).then_some(what);
@@ -1542,6 +1597,9 @@ impl Render for Workspace {
                 let chats = this.outside();
                 if chats.is_empty() {
                     return ghost::hide(cx);
+                }
+                if let ([only], true) = (chats.as_slice(), ghost::FOLLOWS) {
+                    return this.tear_off(*only, window, cx);
                 }
                 let panes = this.tabs.iter().flat_map(TabView::panes);
                 let panes = panes.filter(|p| chats.contains(&p.entity_id()));

@@ -3,6 +3,7 @@
 
 use crate::{
     hub::Hub,
+    mouse,
     ui::{self, palette},
 };
 use gpui::{
@@ -21,7 +22,6 @@ const BESIDE: f32 = 14.;
 pub struct Ghost {
     pub title: SharedString,
     window: Option<AnyWindowHandle>,
-    #[cfg(windows)]
     raw: Option<isize>,
 }
 
@@ -37,12 +37,7 @@ pub fn show(title: &str, count: usize, at: Point<Pixels>, cx: &mut App) {
     }
     hide(cx);
     hub.update(cx, |hub, _| {
-        hub.ghost = Some(Ghost {
-            title: title.clone(),
-            window: None,
-            #[cfg(windows)]
-            raw: None,
-        });
+        hub.ghost = Some(Ghost { title: title.clone(), window: None, raw: None });
     });
     let bounds = Bounds::new(at + point(px(BESIDE), px(BESIDE)), size(px(200.), px(120.)));
     let display = cx.displays().into_iter().find(|d| d.bounds().contains(&at));
@@ -64,10 +59,7 @@ pub fn show(title: &str, count: usize, at: Point<Pixels>, cx: &mut App) {
         hub.update(cx, |hub, _| match &mut hub.ghost {
             Some(ghost) if ghost.window.is_none() => {
                 ghost.window = Some(handle);
-                #[cfg(windows)]
-                {
-                    ghost.raw = raw(window);
-                }
+                ghost.raw = raw(window);
             }
             // It was let go in the meantime.
             _ => window.remove_window(),
@@ -101,34 +93,11 @@ pub fn raw(_: &Window) -> Option<isize> {
     None
 }
 
-#[cfg(windows)]
 fn follow(cx: &mut App) {
-    use windows_sys::Win32::{
-        Foundation::POINT,
-        UI::WindowsAndMessaging::{
-            GetCursorPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-        },
-    };
-    let Some(raw) = Hub::global(cx).read(cx).ghost.as_ref().and_then(|ghost| ghost.raw) else {
-        return;
-    };
-    // Moving a window tells it so at once, and it can't listen while the app is busy here.
-    cx.spawn(async move |_| {
-        let mut at = POINT { x: 0, y: 0 };
-        let (beside, flags) = (BESIDE as i32, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
-        // SAFETY: `at` outlives the call, and a window that is gone only makes it fail.
-        unsafe {
-            if GetCursorPos(&mut at) != 0 {
-                let (x, y) = (at.x + beside, at.y + beside);
-                SetWindowPos(raw as _, std::ptr::null_mut(), x, y, 0, 0, flags);
-            }
-        }
-    })
-    .detach();
+    let raw = Hub::global(cx).read(cx).ghost.as_ref().and_then(|ghost| ghost.raw);
+    let beside = point(px(BESIDE), px(BESIDE));
+    mouse::bring(raw, beside, cx);
 }
-
-#[cfg(not(windows))]
-fn follow(_: &mut App) {}
 
 struct Picture {
     title: SharedString,

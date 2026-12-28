@@ -146,6 +146,15 @@ struct Undo {
     label: String,
 }
 
+/// A chat whose new window follows the mouse.
+pub struct Carried {
+    pub login: String,
+    /// The window, for the system, once it is open.
+    pub raw: Option<isize>,
+    /// It is back over the main window, so that shows where it will go instead.
+    pub back: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum HubEvent {
     /// Bring this chat to the front, e.g. after a notification click.
@@ -250,6 +259,8 @@ pub struct Hub {
     pub cards: Vec<(WeakEntity<UserCard>, AnyWindowHandle)>,
     /// Shown while something is dragged out of its window.
     pub ghost: Option<Ghost>,
+    /// The chat that was dragged out of the main window, until it is let go.
+    pub carried: Option<Carried>,
     pub player: Player,
     pub own: Own,
 }
@@ -325,6 +336,7 @@ impl Hub {
                 popouts: HashMap::new(),
                 cards: Vec::new(),
                 ghost: None,
+                carried: None,
                 own: Own::default(),
             };
             hub.was_streaming = hub.streaming();

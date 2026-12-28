@@ -1995,24 +1995,49 @@ fn chats_dragged_out_get_their_own_windows(cx: &mut TestAppContext) {
     };
     let (left, none) = (MouseButton::Left, Modifiers::default());
 
-    // Outside and back in again: nothing happens.
+    // Outside it is a window at once, and back in again a split.
     let name = app.at("grab-bob").unwrap().center();
     app.cx.simulate_mouse_down(name, left, none);
     app.cx.simulate_mouse_move(point(px(700.), px(400.)), left, none);
     app.cx.simulate_mouse_move(point(px(1300.), px(400.)), left, none);
-    assert_eq!(ghost(&app).as_deref(), Some("bob"));
-    assert!(app.at("landing").is_none());
-    app.cx.simulate_mouse_move(name, left, none);
-    assert_eq!(ghost(&app), None);
-    app.cx.simulate_mouse_up(name, left, none);
     app.cx.run_until_parked();
-    assert!(out(&app).is_empty());
+    let back = |app: &App| {
+        app.hub.read_with(app.cx, |hub, _| hub.carried.as_ref().map(|carried| carried.back))
+    };
+    assert_eq!((out(&app), back(&app)), (set(&["bob"]), Some(false)));
+    assert_eq!(app.tabs()[0], [["ann"]]);
+    assert!(app.at("landing").is_none());
+    let side = point(px(1150.), px(400.));
+    app.cx.simulate_mouse_move(side, left, none);
+    assert!(app.at("landing").is_some_and(|half| half.left() > px(500.)));
+    assert_eq!(back(&app), Some(true));
+    app.cx.simulate_mouse_up(side, left, none);
+    app.cx.run_until_parked();
+    assert_eq!((out(&app), back(&app)), (set(&[]), None));
+    assert_eq!(app.tabs()[0], [["ann"], ["bob"]]);
+    assert!(app.at("landing").is_none());
+
+    // Or a tab, in one go.
+    let name = app.at("grab-bob").unwrap().center();
+    let bar = app.at("tab-1").unwrap();
+    app.cx.simulate_mouse_down(name, left, none);
+    app.cx.simulate_mouse_move(point(px(700.), px(400.)), left, none);
+    app.cx.simulate_mouse_move(point(px(1300.), px(400.)), left, none);
+    app.cx.run_until_parked();
+    app.cx.simulate_mouse_move(point(px(2.), bar.center().y), left, none);
+    assert!(app.at("spot").is_some());
+    app.cx.simulate_mouse_up(point(px(2.), bar.center().y), left, none);
+    app.cx.run_until_parked();
+    assert_eq!(app.tabs()[..2], [vec![vec!["bob"]], vec![vec!["ann"]]]);
+    assert!(app.at("spot").is_none() && out(&app).is_empty());
+    let name = app.at("grab-bob").unwrap().center();
 
     // Let go out there.
     app.drag(name, point(px(1300.), px(400.)));
     assert_eq!(out(&app), set(&["bob"]));
     assert_eq!(app.tabs()[0], [["ann"]]);
-    assert_eq!(ghost(&app), None);
+    assert_eq!((ghost(&app), back(&app)), (None, None));
+    app.keys("main-1");
 
     // A tab takes all its chats along.
     let tab = app.at("tab-1").unwrap().center();
@@ -2026,15 +2051,6 @@ fn chats_dragged_out_get_their_own_windows(cx: &mut TestAppContext) {
     app.drag(tab, point(px(300.), px(-80.)));
     assert_eq!(out(&app), set(&["bob", "cid", "dee"]));
     assert_eq!(app.tabs(), [[["ann"]], [["eve"]]]);
-
-    // Pressed outside but let go inside, so it stays.
-    let name = app.at("grab-ann").unwrap().center();
-    app.cx.simulate_mouse_down(name, left, none);
-    app.cx.simulate_mouse_move(point(px(700.), px(400.)), left, none);
-    app.cx.simulate_mouse_move(point(px(1300.), px(400.)), left, none);
-    app.cx.simulate_mouse_up(name, left, none);
-    app.cx.run_until_parked();
-    assert_eq!(out(&app).len(), 3);
 
     // Back again with the button, into a tab.
     let window = |app: &App, login: &str| app.hub.read_with(app.cx, |hub, _| hub.popouts[login]);

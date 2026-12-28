@@ -244,7 +244,7 @@ fn dock(login: String, cx: &mut App) {
 }
 
 /// A chat on its way back to the main window.
-struct Carried {
+struct Returning {
     start: Point<Pixels>,
     moving: bool,
     /// The mouse is over the main window.
@@ -253,7 +253,7 @@ struct Carried {
 
 struct PopOut {
     pane: Entity<ChatPane>,
-    carried: Option<Carried>,
+    carried: Option<Returning>,
     /// The window, for the system.
     raw: Option<isize>,
     /// Where the window was last.
@@ -278,14 +278,16 @@ impl PopOut {
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.raw = ghost::raw(window);
                 let old = std::mem::replace(&mut this.bounds, window.bounds());
-                if old.size == this.bounds.size && old != this.bounds && mouse::held() {
+                // Not while the main window moves it.
+                let free = Hub::global(cx).read(cx).carried.is_none();
+                if free && old.size == this.bounds.size && old != this.bounds && mouse::held() {
                     this.moved(cx);
                 }
             }),
             cx.subscribe(&pane, |this, pane, event, cx| match event {
                 PaneEvent::Dock => dock(pane.read(cx).login.clone(), cx),
                 PaneEvent::Grabbed(at) => {
-                    this.carried = Some(Carried { start: *at, moving: false, over: false });
+                    this.carried = Some(Returning { start: *at, moving: false, over: false });
                 }
                 _ => {}
             }),
@@ -481,6 +483,22 @@ fn closed(login: &str, cx: &mut App) {
     });
 }
 
+/// From the mouse to the corner of a chat's window that follows it, which puts
+/// the mouse on the title bar.
+const HELD: Point<Pixels> = point(px(-60.), px(-18.));
+
+/// Takes the window of the carried chat to the mouse, or off the screen while
+/// it is `back` over the main window.
+pub fn carry(back: bool, cx: &mut App) {
+    Hub::global(cx).update(cx, |hub, cx| {
+        let Some(carried) = &mut hub.carried else { return };
+        if std::mem::replace(&mut carried.back, back) != back {
+            mouse::veil(carried.raw, back);
+        }
+        mouse::bring(carried.raw, HELD, cx);
+    });
+}
+
 /// `at` is where on the screen it was dragged to.
 pub fn open_popout(login: String, at: Option<Point<Pixels>>, cx: &mut App) {
     let hub = Hub::global(cx);
@@ -491,15 +509,23 @@ pub fn open_popout(login: String, at: Option<Point<Pixels>>, cx: &mut App) {
     }
     let mut options = options(400., 640., &login, cx);
     if let Some(at) = at {
-        // The mouse ends up on the title bar, so it can be moved on from there.
-        put(&mut options, at - point(px(60.), px(18.)), at, cx);
+        put(&mut options, at + HELD, at, cx);
     }
+    // The mouse stays with the main window until it is let go.
+    options.focus = hub.read(cx).carried.is_none();
     let name = login.clone();
     let window = cx.open_window(options, move |window, cx| {
         let login = name.clone();
         window.on_window_should_close(cx, move |_, cx| {
             closed(&login, cx);
             true
+        });
+        Hub::global(cx).update(cx, |hub, cx| {
+            if let Some(carried) = hub.carried.as_mut().filter(|carried| carried.login == name) {
+                carried.raw = ghost::raw(window);
+                mouse::veil(carried.raw, carried.back);
+                mouse::bring(carried.raw, HELD, cx);
+            }
         });
         let pane = ChatPane::open(&name, true, window, cx).expect("pop-outs are in the layout");
         let view = cx.new(|cx| PopOut::new(pane, window, cx));
@@ -508,9 +534,12 @@ pub fn open_popout(login: String, at: Option<Point<Pixels>>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let window: AnyWindowHandle = window.await?.into();
         cx.update(|cx| {
-            hub.update(cx, |hub, _| {
-                hub.popouts.insert(login, window);
-            })
+            // It may have been put back in the meantime.
+            if hub.read(cx).settings.workspace.popouts.contains(&login) {
+                hub.update(cx, |hub, _| hub.popouts.insert(login, window));
+            } else {
+                window.update(cx, |_, window, _| window.remove_window()).ok();
+            }
         });
         anyhow::Ok(())
     })
