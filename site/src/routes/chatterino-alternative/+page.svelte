@@ -30,7 +30,7 @@
 		['List of live channels', 'Yes, everyone you follow, with pictures', 'Yes', 'Yes'],
 		[
 			'Watch the stream in the app',
-			'Yes',
+			'Yes, beside the chats',
 			'Opens your browser or another player',
 			'Opens your browser or another player'
 		],

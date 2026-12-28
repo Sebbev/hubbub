@@ -15,7 +15,7 @@
 			'MrBiscuit',
 			'#e8b24c',
 			'can I watch the stream in it too',
-			'Yes. Beside the chats on a Mac, in a window of its own on Windows. Sign in to the player and your Turbo and subs count.'
+			'Yes, beside your chats, with the chat on the left or the right. On Windows it can have a window of its own instead. Sign in to the player and your Turbo and subs count.'
 		],
 		[
 			'sannaplays',
