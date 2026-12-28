@@ -4,10 +4,10 @@
 use crate::badges::Badge;
 use crate::message::{EmoteRange, Kind, Message, Reply, User};
 use futures_util::{SinkExt, StreamExt};
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::{
-    sync::{mpsc, watch},
-    time::{Instant, interval, sleep, timeout},
+    sync::{Notify, mpsc, watch},
+    time::{Instant, interval, sleep, sleep_until, timeout},
 };
 use tokio_tungstenite::tungstenite::Message as Ws;
 
@@ -163,10 +163,29 @@ pub enum IrcEvent {
 const JOINS_PER_WINDOW: usize = 18;
 const JOIN_WINDOW: Duration = Duration::from_millis(10_500);
 
-/// Keeps one connection alive and joined to whatever `wanted` holds.
+/// Comes back in the answer to our question.
+const CHECK: &str = "check";
+/// How long the other end has to answer when asked whether it is still there.
+const ANSWER_TIME: Duration = Duration::from_secs(2);
+
+/// The connection was dead, or not worth waiting for, when `check` asked.
+#[derive(Debug)]
+struct NoAnswer;
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no answer")
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
+/// Keeps one connection alive and joined to whatever `wanted` holds. `check` makes
+/// it find out right away whether the connection still works.
 pub async fn run(
     url: String,
     mut wanted: watch::Receiver<BTreeSet<String>>,
+    check: Arc<Notify>,
     events: mpsc::UnboundedSender<IrcEvent>,
 ) {
     let mut again = false;
@@ -177,16 +196,22 @@ pub async fn run(
             return;
         }
         let started = Instant::now();
-        let _ = session(&url, &mut wanted, &events, &mut again, &mut join_budget).await;
+        let ended = session(&url, &mut wanted, &check, &events, &mut again, &mut join_budget).await;
         if events.is_closed() || wanted.has_changed().is_err() {
             return;
         }
         let _ = events.send(IrcEvent::Disconnected);
+        if ended.is_err_and(|e| e.is::<NoAnswer>()) {
+            backoff = Duration::from_secs(1);
+            continue;
+        }
         if started.elapsed() > Duration::from_secs(60) {
             backoff = Duration::from_secs(1);
         }
-        sleep(backoff).await;
-        backoff = (backoff * 2).min(Duration::from_secs(60));
+        tokio::select! {
+            _ = sleep(backoff) => backoff = (backoff * 2).min(Duration::from_secs(60)),
+            _ = check.notified() => backoff = Duration::from_secs(1),
+        }
     }
 }
 
@@ -209,12 +234,17 @@ impl JoinBudget {
 async fn session(
     url: &str,
     wanted: &mut watch::Receiver<BTreeSet<String>>,
+    check: &Notify,
     events: &mpsc::UnboundedSender<IrcEvent>,
     again: &mut bool,
     budget: &mut JoinBudget,
 ) -> anyhow::Result<()> {
     let connect = tokio_tungstenite::connect_async(url);
-    let (socket, _) = timeout(Duration::from_secs(15), connect).await??;
+    let (socket, _) = tokio::select! {
+        done = timeout(Duration::from_secs(15), connect) => done??,
+        // It may have started on a network that is gone.
+        _ = check.notified() => return Err(NoAnswer.into()),
+    };
     let (mut write, mut read) = socket.split();
     write.send(Ws::text("CAP REQ :twitch.tv/tags twitch.tv/commands")).await?;
     write.send(Ws::text(format!("NICK justinfan{}", rand::random_range(10_000..99_999)))).await?;
@@ -222,6 +252,7 @@ async fn session(
     let mut joined = BTreeSet::new();
     let mut ready = false;
     let mut last_read = Instant::now();
+    let mut answer_by = None;
     let mut tick = interval(Duration::from_millis(500));
     let mut ping = interval(Duration::from_secs(60));
     loop {
@@ -233,6 +264,8 @@ async fn session(
                     let Some(line) = Line::parse(raw) else { continue };
                     match line.command.as_str() {
                         "PING" => write.send(Ws::text("PONG :tmi.twitch.tv")).await?,
+                        // Anything else could have come before the connection died.
+                        "PONG" if line.text() == CHECK => answer_by = None,
                         "RECONNECT" => return Ok(()),
                         "001" => {
                             ready = true;
@@ -257,6 +290,13 @@ async fn session(
                     write.send(Ws::text(format!("JOIN {}", list.join(",")))).await?;
                     joined.extend(missing.into_iter().take(n));
                 }
+            }
+            _ = check.notified() => {
+                write.send(Ws::text(format!("PING :{CHECK}"))).await?;
+                answer_by = answer_by.or(Some(Instant::now() + ANSWER_TIME));
+            }
+            _ = sleep_until(answer_by.unwrap_or(last_read)), if answer_by.is_some() => {
+                return Err(NoAnswer.into());
             }
             _ = ping.tick() => {
                 if last_read.elapsed() > Duration::from_secs(130) {

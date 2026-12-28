@@ -30,13 +30,17 @@ use std::{
 };
 use tokio::{
     runtime::Runtime,
-    sync::{Semaphore, mpsc, watch},
+    sync::{Notify, Semaphore, mpsc, watch},
     task::JoinHandle,
 };
 
 pub enum Command {
     /// The complete set of channels to stay connected to.
     SetChannels(BTreeSet<String>),
+    /// Finds out right away whether the chat connection still works, and makes a new
+    /// one if not. For after sleep or a change of network, when it can be dead
+    /// without anyone having closed it.
+    CheckConnection,
     Settings(Box<Settings>),
     Send {
         channel: String,
@@ -313,6 +317,7 @@ struct State {
     logs: Option<LogWriter>,
     http: reqwest::Client,
     wanted: watch::Sender<BTreeSet<String>>,
+    check: Arc<Notify>,
     channels: HashMap<String, Channel>,
     global: Arc<EmoteIndex>,
     global_badges: BadgeIndex,
@@ -348,6 +353,7 @@ impl State {
             logs,
             http: crate::http_client(),
             wanted: watch::channel(BTreeSet::new()).0,
+            check: Arc::default(),
             channels: HashMap::new(),
             global: Arc::default(),
             global_badges: BadgeIndex::default(),
@@ -367,7 +373,8 @@ impl State {
 
     async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
         let (irc_tx, mut irc_rx) = mpsc::unbounded_channel();
-        tokio::spawn(irc::run(self.ends.irc.clone(), self.wanted.subscribe(), irc_tx));
+        let (wanted, check) = (self.wanted.subscribe(), self.check.clone());
+        tokio::spawn(irc::run(self.ends.irc.clone(), wanted, check, irc_tx));
         self.load_global();
         self.resume_session();
         if !self.resuming {
@@ -403,6 +410,7 @@ impl State {
                 self.channels.extend(new.into_iter().map(|name| (name, Channel::default())));
                 self.wanted.send_replace(channels);
             }
+            Command::CheckConnection => self.check.notify_one(),
             Command::Settings(settings) => {
                 if settings.logs.keep_days != self.settings.logs.keep_days
                     && let Some(logs) = &self.logs

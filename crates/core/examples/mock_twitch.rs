@@ -189,6 +189,8 @@ async fn irc(stream: TcpStream, chat: Arc<broadcast::Sender<String>>) {
                         ws.send(Ws::text(format!("@room-id=71092938 :tmi ROOMSTATE #{name}\r\n"))).await.ok();
                         channels.push(name);
                     }
+                } else if let Some(token) = text.strip_prefix("PING :") {
+                    ws.send(Ws::text(format!(":tmi PONG tmi :{token}\r\n"))).await.ok();
                 } else if let Some(list) = text.strip_prefix("PART #") {
                     channels.retain(|c| c != list.trim());
                 }

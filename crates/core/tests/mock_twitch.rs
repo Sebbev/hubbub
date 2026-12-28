@@ -7,6 +7,7 @@ use chat_core::{
     badges::Badge,
     eventsub::ModEvent,
     helix::{Ads, Category, ChatMode, Helix, LiveList, ModAction, ShowAction},
+    irc::{self, IrcEvent},
     logs,
     settings::Paths,
     vote::{Ending, NewVote, VoteKind, VoteState},
@@ -661,6 +662,59 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
     assert!(logged.iter().all(|entry| entry.deleted), "both were removed by the timeout");
     drop(engine);
     std::fs::remove_dir_all(home).ok();
+}
+
+#[tokio::test]
+async fn a_dead_connection_is_replaced_as_soon_as_it_is_checked() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let url = ws_mock(move |n, mut ws| {
+        let seen = seen.clone();
+        async move {
+            let mut checks = 0;
+            while let Some(Ok(Ws::Text(text))) = ws.next().await {
+                if text.starts_with("NICK") {
+                    ws.send(Ws::text(":tmi 001 x :Welcome\r\n")).await.unwrap();
+                } else if let Some(token) = text.strip_prefix("PING :").filter(|t| *t == "check") {
+                    seen.lock().unwrap().push(n);
+                    checks += 1;
+                    // The first connection dies after one answer. What was sent
+                    // before that can still arrive.
+                    let line = if n == 0 && checks > 1 {
+                        ":eve!e@e PRIVMSG #ann :late\r\n".into()
+                    } else {
+                        format!(":tmi PONG tmi :{token}\r\n")
+                    };
+                    ws.send(Ws::text(line)).await.unwrap();
+                }
+            }
+        }
+    })
+    .await;
+    let (_wanted, wanted) = tokio::sync::watch::channel(BTreeSet::from(["ann".to_owned()]));
+    let check = Arc::new(tokio::sync::Notify::new());
+    let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(irc::run(url, wanted, check.clone(), events));
+    let mut next = async |within: u64| {
+        timeout(Duration::from_millis(within), async {
+            loop {
+                match rx.recv().await.expect("still running") {
+                    IrcEvent::Connected { .. } => return "connected",
+                    IrcEvent::Disconnected => return "disconnected",
+                    IrcEvent::Line(_) => {}
+                }
+            }
+        })
+        .await
+        .unwrap_or("nothing")
+    };
+    assert_eq!(next(5000).await, "connected");
+    check.notify_one();
+    assert_eq!(next(3000).await, "nothing", "one that answers is kept");
+    check.notify_one();
+    assert_eq!(next(5000).await, "disconnected");
+    assert_eq!(next(900).await, "connected", "without waiting first");
+    assert_eq!(*asked.lock().unwrap(), [0, 0]);
 }
 
 #[test]
