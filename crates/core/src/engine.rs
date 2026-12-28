@@ -456,7 +456,14 @@ impl State {
                     self.resume_session();
                 }
             }
-            Command::SignOut => self.sign_out(None),
+            Command::SignOut => {
+                if let Some(helix) = self.helix.take() {
+                    // Without a connection the token stays valid until it runs out, but
+                    // the user is signed out here either way.
+                    tokio::spawn(async move { helix.session.revoke().await.ok() });
+                }
+                self.sign_out(None);
+            }
             Command::LoadLive(list) => {
                 if let Some(helix) = self.helix.clone() {
                     let events = self.events.clone();

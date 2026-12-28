@@ -88,6 +88,9 @@ fn answer(call: &str, body: &str, authorized: bool) -> (u16, Value) {
         let tokens = json!({"access_token": "good", "refresh_token": "next"});
         return if ok { (200, tokens) } else { (400, json!({"message": "Invalid refresh token"})) };
     }
+    if call.starts_with("POST /oauth2/revoke") {
+        return (200, json!({}));
+    }
     if call.contains("/public/") {
         let title = match (call.ends_with("/global"), call.ends_with("/channel?id=77")) {
             (true, _) => "Subscriber",
@@ -621,12 +624,17 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
             matches!(e, Event::Failed { text, .. } if text == "Sign in to do that").then_some(())
         })
         .await;
+        // Goes on by itself after the sign-out.
+        while !seen.lock().unwrap().iter().any(|(c, _)| c.contains("/oauth2/revoke")) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     });
 
     let seen = seen.lock().unwrap().clone();
     let body = |call: &str| {
         &seen.iter().find(|(c, _)| c.contains(call)).unwrap_or_else(|| panic!("no {call}")).1
     };
+    assert!(body("POST /oauth2/revoke").as_str().unwrap().ends_with("&token=good"));
     let sent = body("POST /helix/chat/messages");
     assert_eq!((&sent["broadcaster_id"], &sent["sender_id"]), (&json!("77"), &json!("1")));
     assert_eq!(sent["reply_parent_message_id"], "m1");
