@@ -53,6 +53,10 @@ pub enum PaneEvent {
     Close,
     PopOut,
     SplitRight,
+    /// Back to the main window.
+    Dock,
+    /// The mouse went down on the name, in a window of its own.
+    Grabbed(Point<Pixels>),
 }
 
 struct Toast {
@@ -1228,7 +1232,15 @@ impl ChatPane {
                             div().pl(px(8.)).text_size(px(12.)).text_color(p.dim).child(s)
                         }),
                     )
-                    .when(!self.alone, |d| d.on_drag(dragged, Dragged::show)),
+                    .map(|d| match self.alone {
+                        false => d.on_drag(dragged, Dragged::show),
+                        true => d.cursor_grab().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_, event: &MouseDownEvent, _, cx| {
+                                cx.emit(PaneEvent::Grabbed(event.position));
+                            }),
+                        ),
+                    }),
             )
             .child(self.watch_button(cx))
             .child(ui::icon_button("options", "ellipsis", "Channel options", &p).on_click(
@@ -1237,6 +1249,13 @@ impl ChatPane {
                     cx.notify();
                 }),
             ))
+            .when(self.alone, |d| {
+                d.child(
+                    ui::icon_button("dock", "log-in", "Move back to the main window", &p)
+                        .debug_selector(|| "dock".into())
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::Dock))),
+                )
+            })
             .when(!self.alone, |d| {
                 d.child(
                     ui::icon_button("split", "columns-2", "Split right", &p)

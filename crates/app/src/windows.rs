@@ -5,14 +5,17 @@ use crate::{
     card::UserCard,
     hub::{Hub, HubEvent},
     keys::{CloseChat, SelectMessage, ShowSettings, UndoModeration, WatchStream},
-    pane::ChatPane,
+    pane::{ChatPane, PaneEvent},
+    select::DRAG,
     ui,
     workspace::Workspace,
 };
+use chat_core::settings::Tab;
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Render, Styled,
-    Subscription, Window, WindowBounds, WindowOptions, div, point, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, DispatchPhase, Entity,
+    FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, Styled, Subscription, Window, WindowBounds,
+    WindowOptions, deferred, div, point, px, size,
 };
 use gpui_component::{Root, TitleBar, input::Copy};
 use std::collections::HashSet;
@@ -31,6 +34,22 @@ fn options(width: f32, height: f32, title: &str, cx: &mut App) -> WindowOptions 
         // when another window has focus.
         inactive_frame_interval: None,
         ..options
+    }
+}
+
+/// Puts the corner of a new window there, but all of it on one screen: the one
+/// most of it is on, or else the one with `near`.
+fn put(options: &mut WindowOptions, corner: Point<Pixels>, near: Point<Pixels>, cx: &App) {
+    let Some(size) = options.window_bounds.map(|b| b.get_bounds().size) else { return };
+    let mut bounds = Bounds::new(corner, size);
+    let displays = cx.displays();
+    let on = |spot: Point<Pixels>| displays.iter().find(|d| d.bounds().contains(&spot));
+    if let Some(display) = on(bounds.center()).or_else(|| on(near)) {
+        let area = display.bounds();
+        let last = area.bottom_right() - point(size.width, size.height);
+        bounds.origin = corner.min(&last).max(&area.origin);
+        options.display_id = Some(display.id());
+        options.window_bounds = Some(WindowBounds::Windowed(bounds));
     }
 }
 
@@ -176,18 +195,9 @@ pub fn open_card(card: Entity<UserCard>, from: AnyWindowHandle, at: Point<Pixels
         let name = card.read(cx).user.name.clone();
         let mut options = options(370., 520. + f32::from(CARD_BAR), &name, cx);
         if let Ok(home) = from.update(cx, |_, window, _| window.bounds()) {
-            let size = options.window_bounds.map_or(home.size, |b| b.get_bounds().size);
             // The popup itself stays where it was, below the new title bar.
-            let mut bounds = Bounds::new(home.origin + at - point(px(0.), CARD_BAR), size);
-            let displays = cx.displays();
-            let on = |spot: Point<Pixels>| displays.iter().find(|d| d.bounds().contains(&spot));
-            if let Some(display) = on(bounds.center()).or_else(|| on(home.center())) {
-                let area = display.bounds();
-                let last = area.bottom_right() - point(size.width, size.height);
-                bounds.origin = bounds.origin.min(&last).max(&area.origin);
-                options.display_id = Some(display.id());
-                options.window_bounds = Some(WindowBounds::Windowed(bounds));
-            }
+            let corner = home.origin + at - point(px(0.), CARD_BAR);
+            put(&mut options, corner, home.center(), cx);
         }
         let weak = card.downgrade();
         let opened = cx.open_window(options, move |window, cx| {
@@ -209,8 +219,39 @@ pub fn close_cards(cx: &mut App) {
     });
 }
 
+/// Puts a chat that has its own window back in the main one.
+fn dock(login: String, cx: &mut App) {
+    cx.defer(move |cx| {
+        let hub = Hub::global(cx);
+        let main = hub.read(cx).main_window;
+        if main.is_some_and(|main| main.update(cx, |_, _, _| ()).is_ok()) {
+            return hub.update(cx, |_, cx| cx.emit(HubEvent::Dock(login)));
+        }
+        let old = hub.update(cx, |hub, cx| {
+            hub.change(cx, |s| {
+                let layout = &mut s.workspace;
+                layout.popouts.retain(|l| *l != login);
+                layout.active = layout.tabs.len();
+                layout.tabs.push(Tab { columns: vec![vec![login.clone()]] });
+            });
+            hub.popouts.remove(&login)
+        });
+        open_main(cx);
+        old.map(|old| old.update(cx, |_, window, _| window.remove_window()).ok());
+    });
+}
+
+/// A chat on its way back to the main window.
+struct Carried {
+    start: Point<Pixels>,
+    moving: bool,
+    /// The mouse is over the main window.
+    over: bool,
+}
+
 struct PopOut {
     pane: Entity<ChatPane>,
+    carried: Option<Carried>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -224,15 +265,45 @@ impl PopOut {
                     window.activate_window();
                 }
             }),
+            cx.subscribe(&pane, |this, pane, event, cx| match event {
+                PaneEvent::Dock => dock(pane.read(cx).login.clone(), cx),
+                PaneEvent::Grabbed(at) => {
+                    this.carried = Some(Carried { start: *at, moving: false, over: false });
+                }
+                _ => {}
+            }),
             cx.on_release({
                 let id = cx.entity_id();
                 move |_, cx| Hub::global(cx).update(cx, |hub, _| hub.remove_viewer(id))
             }),
         ];
-        let mut this = Self { pane, _subscriptions: subscriptions };
+        let mut this = Self { pane, carried: None, _subscriptions: subscriptions };
         this.report(window, cx);
         this.pane.update(cx, |pane, cx| pane.focus(window, cx));
         this
+    }
+
+    fn carry(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(carried) = &mut self.carried else { return };
+        let (at, far) = (event.position, event.position - carried.start);
+        carried.moving |= far.x.abs() > DRAG || far.y.abs() > DRAG;
+        let held = event.pressed_button == Some(MouseButton::Left);
+        // This window may well be on top of the main one.
+        let inside = Bounds::new(Point::default(), window.viewport_size()).contains(&at);
+        let spot = window.bounds().origin + at;
+        let hub = Hub::global(cx);
+        let main = hub.read(cx).main_window;
+        let main = main.and_then(|main| main.update(cx, |_, window, _| window.bounds()).ok());
+        let over = held && carried.moving && !inside && main.is_some_and(|m| m.contains(&spot));
+        if over || carried.over {
+            let at = over.then_some(spot);
+            hub.update(cx, |_, cx| cx.emit(HubEvent::Incoming(at)));
+        }
+        carried.over = over;
+        if !held {
+            self.carried = None;
+        }
+        cx.notify();
     }
 
     fn report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -252,12 +323,47 @@ impl Render for PopOut {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = ui::palette(cx);
         let login = self.pane.read(cx).login.clone();
+        let (moved, released) = (cx.weak_entity(), cx.weak_entity());
+        let mouse = move |_, _, window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    moved.update(cx, |this, cx| this.carry(event, window, cx)).ok();
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                    released
+                        .update(cx, |this, cx| {
+                            if this.carried.take().is_some_and(|carried| carried.over) {
+                                dock(this.pane.read(cx).login.clone(), cx);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                }
+            });
+        };
+        let hint = self.carried.as_ref().filter(|c| c.moving && !c.over).map(|_| {
+            let pill = div()
+                .px(px(14.))
+                .py(px(8.))
+                .rounded(px(8.))
+                .bg(p.accent)
+                .text_color(p.background)
+                .text_size(px(13.5))
+                .child("Drop it on the main window to put it back");
+            let line = div().absolute().inset_0().flex().items_center().justify_center();
+            deferred(line.child(pill))
+        });
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(p.background)
             .key_context("PopOut")
+            .relative()
+            .child(gpui::canvas(|_, _, _| (), mouse).absolute().size(px(0.)))
+            .children(hint)
             .on_action(cx.listener(|this, _: &SelectMessage, window, cx| {
                 this.pane.update(cx, |pane, cx| pane.toggle_target(window, cx));
             }))
@@ -297,14 +403,19 @@ fn closed(login: &str, cx: &mut App) {
     });
 }
 
-pub fn open_popout(login: String, cx: &mut App) {
+/// `at` is where on the screen it was dragged to.
+pub fn open_popout(login: String, at: Option<Point<Pixels>>, cx: &mut App) {
     let hub = Hub::global(cx);
     if let Some(window) = hub.read(cx).popouts.get(&login).copied()
         && window.update(cx, |_, window, _| window.activate_window()).is_ok()
     {
         return;
     }
-    let options = options(400., 640., &login, cx);
+    let mut options = options(400., 640., &login, cx);
+    if let Some(at) = at {
+        // The mouse ends up on the title bar, so it can be moved on from there.
+        put(&mut options, at - point(px(60.), px(18.)), at, cx);
+    }
     let name = login.clone();
     let window = cx.open_window(options, move |window, cx| {
         let login = name.clone();
@@ -340,5 +451,5 @@ pub fn sync_popouts(cx: &mut App) {
     for window in extra {
         window.update(cx, |_, window, _| window.remove_window()).ok();
     }
-    wanted.into_iter().for_each(|login| open_popout(login, cx));
+    wanted.into_iter().for_each(|login| open_popout(login, None, cx));
 }

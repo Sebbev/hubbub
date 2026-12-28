@@ -24,8 +24,8 @@ use chat_core::{
     settings::{Appearance, Paths, StreamerMode, Workspace},
 };
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, Entity, EntityId, EventEmitter, Global, RenderImage,
-    SystemNotification, WeakEntity, px,
+    AnyWindowHandle, App, AppContext, Context, Entity, EntityId, EventEmitter, Global, Pixels,
+    Point, RenderImage, SystemNotification, WeakEntity, px,
 };
 use image::Frame;
 use std::{
@@ -149,6 +149,11 @@ struct Undo {
 pub enum HubEvent {
     /// Bring this chat to the front, e.g. after a notification click.
     Show(String),
+    /// A chat with its own window is dragged to there on the screen, if that is
+    /// over the main window.
+    Incoming(Option<Point<Pixels>>),
+    /// Put it back in the main window, where it was dragged to or in a new tab.
+    Dock(String),
     Notice {
         channel: String,
         text: String,

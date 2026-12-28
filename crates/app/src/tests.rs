@@ -1977,6 +1977,99 @@ fn text_in_the_chat_can_be_selected(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn chats_dragged_out_get_their_own_windows(cx: &mut TestAppContext) {
+    let mut app = start("drag-out", &[&["ann", "bob"], &["cid", "dee"], &["eve"]], cx);
+    app.resize(1200., 800.);
+    let main = app.cx.update(|window, _| window.window_handle());
+    app.hub.update(app.cx, |hub, cx| {
+        hub.main_window = Some(main);
+        cx.notify();
+    });
+    app.cx.run_until_parked();
+    let joined = app.joined().last().cloned().unwrap();
+    let out = |app: &App| -> BTreeSet<String> {
+        app.hub.read_with(app.cx, |hub, _| hub.popouts.keys().cloned().collect())
+    };
+    let (left, none) = (MouseButton::Left, Modifiers::default());
+
+    // Outside and back in again: nothing happens.
+    let name = app.at("grab-bob").unwrap().center();
+    app.cx.simulate_mouse_down(name, left, none);
+    app.cx.simulate_mouse_move(point(px(700.), px(400.)), left, none);
+    app.cx.simulate_mouse_move(point(px(1300.), px(400.)), left, none);
+    assert!(app.at("leaving").is_some() && app.at("landing").is_none());
+    app.cx.simulate_mouse_move(name, left, none);
+    assert!(app.at("leaving").is_none());
+    app.cx.simulate_mouse_up(name, left, none);
+    app.cx.run_until_parked();
+    assert!(out(&app).is_empty());
+
+    // Let go out there.
+    app.drag(name, point(px(1300.), px(400.)));
+    assert_eq!(out(&app), set(&["bob"]));
+    assert_eq!(app.tabs()[0], [["ann"]]);
+    assert!(app.at("leaving").is_none());
+
+    // A tab takes all its chats along.
+    let tab = app.at("tab-1").unwrap().center();
+    app.drag(tab, point(px(300.), px(-80.)));
+    assert_eq!(out(&app), set(&["bob", "cid", "dee"]));
+    assert_eq!(app.tabs(), [[["ann"]], [["eve"]]]);
+
+    // Pressed outside but let go inside, so it stays.
+    let name = app.at("grab-ann").unwrap().center();
+    app.cx.simulate_mouse_down(name, left, none);
+    app.cx.simulate_mouse_move(point(px(700.), px(400.)), left, none);
+    app.cx.simulate_mouse_move(point(px(1300.), px(400.)), left, none);
+    app.cx.simulate_mouse_up(name, left, none);
+    app.cx.run_until_parked();
+    assert_eq!(out(&app).len(), 3);
+
+    // Back again with the button, into a tab.
+    let window = |app: &App, login: &str| app.hub.read_with(app.cx, |hub, _| hub.popouts[login]);
+    let bob = window(&app, "bob");
+    let mut own = gpui::VisualTestContext::from_window(bob, app.cx);
+    own.run_until_parked();
+    let button = own.debug_bounds("dock").unwrap().center();
+    own.simulate_click(button, none);
+    own.run_until_parked();
+    assert_eq!(out(&app), set(&["cid", "dee"]));
+    assert_eq!(app.tabs(), [[["ann"]], [["eve"]], [["bob"]]]);
+    assert!(bob.update(app.cx, |_, _, _| ()).is_err(), "its window is gone");
+
+    // Or by dragging it there, below the chat it is dropped on.
+    let origin = |cx: &mut gpui::VisualTestContext| cx.update(|window, _| window.bounds().origin);
+    let main = origin(app.cx);
+    let mut own = gpui::VisualTestContext::from_window(window(&app, "cid"), app.cx);
+    own.run_until_parked();
+    let name = own.debug_bounds("grab-cid").unwrap().center();
+    // Far enough down in the main window to be below the smaller one.
+    let to = main + point(px(1100.), px(740.)) - origin(&mut own);
+    own.simulate_mouse_down(name, left, none);
+    own.simulate_mouse_move(name + point(px(20.), px(0.)), left, none);
+    own.simulate_mouse_move(to, left, none);
+    own.run_until_parked();
+    assert!(app.at("landing").is_some(), "{main:?} {to:?}");
+    own.simulate_mouse_up(to, left, none);
+    own.run_until_parked();
+    assert_eq!(out(&app), set(&["dee"]));
+    assert_eq!(app.tabs(), [vec![vec!["ann"]], vec![vec!["eve"]], vec![vec!["bob", "cid"]]]);
+    assert!(app.at("landing").is_none());
+    assert!(app.joined().iter().all(|j| *j == joined), "never disconnects");
+
+    // With the main window closed, it opens again with the chat in it.
+    app.hub.update(app.cx, |hub, _| hub.main_window = None);
+    let mut own = gpui::VisualTestContext::from_window(window(&app, "dee"), app.cx);
+    own.run_until_parked();
+    let button = own.debug_bounds("dock").unwrap().center();
+    own.simulate_click(button, none);
+    own.run_until_parked();
+    assert!(app.hub.read_with(app.cx, |hub, _| hub.main_window.is_some()));
+    assert!(out(&app).is_empty());
+    assert_eq!(app.tabs().last(), Some(&vec![vec!["dee".to_owned()]]));
+}
+
+#[gpui::test]
 fn the_middle_button_scrolls(cx: &mut TestAppContext) {
     let mut app = start("glide", &[&["ann"]], cx);
     app.sign_in();

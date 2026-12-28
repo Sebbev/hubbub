@@ -19,17 +19,21 @@ use chat_core::{
     settings::{Tab, Workspace as Layout},
 };
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, DragMoveEvent, Entity, EntityId, FocusHandle,
-    FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, deferred, div,
-    prelude::FluentBuilder, px, size,
+    AnyElement, App, AppContext, Bounds, Context, DispatchPhase, DragMoveEvent, Entity, EntityId,
+    FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, deferred, div, point, prelude::FluentBuilder, px, size,
 };
 use gpui_component::{
     TitleBar,
     input::{Input, InputEvent, InputState},
     resizable::{h_resizable, resizable_panel, v_resizable},
 };
-use std::collections::HashSet;
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 type Column = Vec<Entity<ChatPane>>;
 
@@ -95,6 +99,12 @@ pub struct Workspace {
     join: Option<Join>,
     /// Where the dragged chats go when they are let go of: which side of which chat.
     landing: Option<(EntityId, Place)>,
+    /// What is being dragged, once it is outside the window.
+    leaving: Option<What>,
+    /// A chat from another window is dragged over this one.
+    incoming: bool,
+    /// Where the chats of this tab were drawn.
+    cells: Rc<RefCell<HashMap<EntityId, Bounds<Pixels>>>>,
     asking_to_close: bool,
     focus: FocusHandle,
     /// Takes the keyboard while a dialog is open.
@@ -138,10 +148,11 @@ impl Workspace {
                 }
                 cx.notify();
             }),
-            cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
-                if let HubEvent::Show(channel) = event {
-                    this.show(channel, window, cx);
-                }
+            cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
+                HubEvent::Show(channel) => this.show(channel, window, cx),
+                HubEvent::Incoming(at) => this.incoming(*at, window, cx),
+                HubEvent::Dock(channel) => this.dock(channel, window, cx),
+                _ => {}
             }),
             cx.observe_window_activation(window, |this, window, cx| this.report(window, cx)),
             cx.on_release(|this, cx| {
@@ -163,6 +174,9 @@ impl Workspace {
             saving_width: Task::ready(()),
             join: None,
             landing: None,
+            leaving: None,
+            incoming: false,
+            cells: Rc::default(),
             asking_to_close: false,
             focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
@@ -304,11 +318,13 @@ impl Workspace {
                 cx.notify();
             }
             PaneEvent::Close => this.close(pane.entity_id(), window, cx),
-            PaneEvent::PopOut => this.pop_out(pane.entity_id(), window, cx),
+            PaneEvent::PopOut => this.pop_out(pane.entity_id(), None, window, cx),
             PaneEvent::SplitRight => {
                 this.focused = Some(pane.entity_id());
                 this.ask_to_join(Place::Right, window, cx);
             }
+            // Only in a window of its own.
+            PaneEvent::Dock | PaneEvent::Grabbed(_) => {}
         });
         self.pane_events.push((pane.entity_id(), events));
         Some(pane)
@@ -522,7 +538,82 @@ impl Workspace {
         }
     }
 
-    fn pop_out(&mut self, pane: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Follows a chat with its own window that is dragged over this one.
+    fn incoming(&mut self, at: Option<Point<Pixels>>, window: &Window, cx: &mut Context<Self>) {
+        let at = at.map(|at| at - window.bounds().origin);
+        let cells = self.cells.clone();
+        let over = at.and_then(|at| {
+            let cells = cells.borrow();
+            let (id, bounds) = cells.iter().find(|(_, bounds)| bounds.contains(&at))?;
+            Some((*id, nearest(at, *bounds)))
+        });
+        if self.incoming != at.is_some() {
+            self.incoming = at.is_some();
+            cx.notify();
+        }
+        self.set_landing(over, cx);
+    }
+
+    /// Takes back a chat that has its own window.
+    fn dock(&mut self, login: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let landing = self.landing.take().filter(|_| self.incoming);
+        self.incoming = false;
+        cx.notify();
+        let mut layout = self.layout(cx);
+        if !layout.popouts.iter().any(|l| l == login) {
+            return;
+        }
+        let Some(pane) = self.pane(login, window, cx) else { return };
+        self.focused = Some(pane.entity_id());
+        let (at, place) = landing.map_or((None, Place::Tab), |(at, place)| (Some(at), place));
+        self.insert(vec![vec![pane]], place, at);
+        // One step, so the chat never disconnects in between.
+        layout = Layout { popouts: layout.popouts, ..self.layout(cx) };
+        layout.popouts.retain(|l| l != login);
+        let old = self.hub.update(cx, |hub, cx| {
+            hub.set_workspace(layout, cx);
+            hub.popouts.remove(login)
+        });
+        self.report(window, cx);
+        self.focus_active(window, cx);
+        window.activate_window();
+        cx.defer(move |cx| {
+            old.map(|old| old.update(cx, |_, window, _| window.remove_window()).ok());
+        });
+    }
+
+    /// The chats that were dragged out of the window.
+    fn outside(&self) -> Vec<EntityId> {
+        match self.leaving {
+            Some(What::Chat(id)) => vec![id],
+            Some(What::Tab(id)) => {
+                let tab = self.tabs.iter().find(|t| t.id == id);
+                tab.into_iter().flat_map(TabView::panes).map(|p| p.entity_id()).collect()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Gives what was let go outside the window its own, right there.
+    fn let_go_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chats = self.outside();
+        self.leaving = None;
+        let mut at = window.bounds().origin + window.mouse_position();
+        for id in chats {
+            self.pop_out(id, Some(at), window, cx);
+            // The title bars of all of them can be reached.
+            at += point(px(36.), px(36.));
+        }
+        cx.notify();
+    }
+
+    fn pop_out(
+        &mut self,
+        pane: EntityId,
+        at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let found = self.tabs.iter().flat_map(TabView::panes).find(|p| p.entity_id() == pane);
         let Some(login) = found.map(|p| p.read(cx).login.clone()) else { return };
         self.remove(pane);
@@ -533,7 +624,7 @@ impl Workspace {
         // One step, so the chat never disconnects in between.
         self.hub.update(cx, |hub, cx| hub.set_workspace(layout, cx));
         self.focus_active(window, cx);
-        windows::open_popout(login, cx);
+        windows::open_popout(login, at, cx);
     }
 
     /// Goes to the tab with this chat, or opens it if it has none.
@@ -761,7 +852,7 @@ impl Workspace {
             "down" => self.open("bob", Place::Down, window, cx),
             "popout" => {
                 let pane = self.focused_pane().map(|p| p.entity_id());
-                pane.into_iter().for_each(|id| self.pop_out(id, window, cx));
+                pane.into_iter().for_each(|id| self.pop_out(id, None, window, cx));
             }
             other => {
                 if let Some(section) = other.strip_prefix("settings") {
@@ -1027,7 +1118,8 @@ impl Workspace {
         };
         let several = tab.panes().count() > 1;
         let focused = self.focused_pane().map(|p| p.entity_id());
-        let landing = self.landing.filter(|_| cx.has_active_drag());
+        let landing = self.landing.filter(|_| cx.has_active_drag() || self.incoming);
+        self.cells.borrow_mut().clear();
         // Shows the half that dragged chats will take.
         let half = |place: Place| {
             div()
@@ -1046,6 +1138,10 @@ impl Workspace {
         let cell = |pane: &Entity<ChatPane>| {
             let id = pane.entity_id();
             let on = several && Some(id) == focused;
+            let cells = self.cells.clone();
+            let measure = move |bounds, _: &mut Window, _: &mut App| {
+                cells.borrow_mut().insert(id, bounds);
+            };
             let here =
                 landing.filter(|(at, place)| *at == id && matches!(place, Place::Up | Place::Down));
             div()
@@ -1057,6 +1153,7 @@ impl Workspace {
                 .overflow_hidden()
                 .border_t_2()
                 .border_color(if on { p.accent } else { p.background })
+                .child(gpui::canvas(measure, |_, _, _, _| ()).absolute().inset_0())
                 .child(pane.clone())
                 .children(here.map(|(_, place)| half(place)))
         };
@@ -1300,6 +1397,40 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = ui::palette(cx);
+        let this = cx.weak_entity();
+        let let_go = move |_, _, window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                    this.update(cx, |this, cx| {
+                        let inside = Bounds::new(Point::default(), window.viewport_size());
+                        if inside.contains(&event.position) {
+                            this.leaving = None;
+                        } else if this.leaving.is_some() {
+                            this.let_go_outside(window, cx);
+                        }
+                    })
+                    .ok();
+                }
+            });
+        };
+        let leaving = !self.outside().is_empty() && cx.has_active_drag();
+        let hint = (leaving || self.incoming && self.landing.is_none()).then(|| {
+            let text = match self.outside().len() {
+                0 => "Let go to put this chat in a new tab".to_owned(),
+                1 => "Let go to give this chat its own window".to_owned(),
+                n => format!("Let go to give these {n} chats their own windows"),
+            };
+            let pill = div()
+                .debug_selector(|| "leaving".into())
+                .px(px(14.))
+                .py(px(8.))
+                .rounded(px(8.))
+                .bg(p.accent)
+                .text_color(p.background)
+                .child(text);
+            let line = div().absolute().inset_0().flex().items_center().justify_center();
+            deferred(line.child(pill)).with_priority(1)
+        });
         let hub = self.hub.read(cx);
         let problems = hub.problems.clone();
         let banner = (!problems.is_empty()).then(|| {
@@ -1333,6 +1464,17 @@ impl Render for Workspace {
             .text_size(px(13.5))
             .key_context("Workspace")
             .track_focus(&self.focus)
+            .on_drag_move(cx.listener(|this, drag: &DragMoveEvent<Dragged>, window, cx| {
+                let inside = Bounds::new(Point::default(), window.viewport_size());
+                let what = drag.drag(cx).what;
+                let leaving = (!inside.contains(&drag.event.position)).then_some(what);
+                if this.leaving != leaving {
+                    this.leaving = leaving;
+                    cx.notify();
+                }
+            }))
+            .child(gpui::canvas(|_, _, _| (), let_go).absolute().size(px(0.)))
+            .children(hint)
             .on_action(
                 cx.listener(|this, _: &NewTab, window, cx| {
                     this.ask_to_join(Place::Tab, window, cx)
@@ -1364,7 +1506,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, go: &GoToTab, window, cx| this.go_to(go.0, window, cx)))
             .on_action(cx.listener(|this, _: &PopOut, window, cx| {
                 if let Some(id) = this.focused_pane().map(|p| p.entity_id()) {
-                    this.pop_out(id, window, cx);
+                    this.pop_out(id, None, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &WatchStream, _, cx| {

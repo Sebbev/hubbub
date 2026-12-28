@@ -50,7 +50,7 @@ const ICONS: &[(&str, &[u8])] = icons!(
     "clapperboard" "bookmark" "heart" "star" "gift" "gem" "users" "sparkles" "megaphone"
     "plus" "x" "settings" "search" "at-sign" "shield" "columns-2" "external-link" "ellipsis"
     "reply" "copy" "user" "bell-off" "undo-2" "circle-x" "circle-alert" "trash" "tv" "rotate-cw"
-    "radio" "bell" "eye-off" "download" "smile" "sticky-note" "move-vertical"
+    "radio" "bell" "eye-off" "download" "smile" "sticky-note" "move-vertical" "log-in"
     // The title bar asks for these by name, everywhere but on macOS.
     "window-minimize" "window-maximize" "window-restore" "window-close"
 );
