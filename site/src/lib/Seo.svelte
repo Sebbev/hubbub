@@ -40,7 +40,7 @@
 	<meta property="og:image" content="{origin}/og.png" />
 	<meta property="og:image:width" content="1200" />
 	<meta property="og:image:height" content="630" />
-	<meta property="og:image:alt" content="Hubbub, all your Twitch chats side by side" />
+	<meta property="og:image:alt" content="Hubbub, Twitch chat that keeps up" />
 	<meta name="twitter:card" content="summary_large_image" />
 	{#if listed}
 		<link rel="canonical" href={url} />

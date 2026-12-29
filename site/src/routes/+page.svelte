@@ -86,11 +86,12 @@
 <main id="top">
 	<section class="hero">
 		<div class="intro">
-			<h1>All your Twitch chats, side by side</h1>
+			<h1>Twitch chat that keeps up</h1>
 			<div>
 				<p>
-					Hubbub is a chat app for Windows, Mac and Linux (Fedora and Ubuntu). Open as many channels
-					as you like and it keeps up, even when everyone talks at once. Turn chat up and see.
+					Hubbub is a chat app for Windows, Mac and Linux (Fedora and Ubuntu). Keep many channels
+					side by side, catch every mention and moderate from the keyboard, even when everyone talks
+					at once.
 				</p>
 				<p>Use it as just a chat, or open the stream beside it when you want to.</p>
 				<!-- One of these shows. The script in app.html picks which. -->
