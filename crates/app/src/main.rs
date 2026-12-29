@@ -4,11 +4,14 @@ mod card;
 mod commands;
 mod complete;
 mod effects;
+#[cfg(target_os = "linux")]
+mod front;
 mod hub;
 mod images;
 #[cfg(windows)]
 mod inside;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(target_os = "linux", path = "instance_linux.rs")]
 mod instance;
 mod keys;
 mod live;
@@ -101,7 +104,7 @@ fn environment() -> (Paths, Endpoints, Arc<dyn TokenStore>) {
 
 fn main() {
     let (paths, ends, store) = environment();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let Some(mut opened_again) = instance::only(&paths.settings) else { return };
     let has_key = ends.update_key.is_some();
     let loaded = Settings::load(&paths.settings);
@@ -210,6 +213,19 @@ fn main() {
         cx.spawn(async move |cx| {
             while opened_again.recv().await.is_some() {
                 cx.update(windows::open_main);
+            }
+        })
+        .detach();
+        #[cfg(target_os = "linux")]
+        cx.spawn(async move |cx| {
+            while let Some(token) = opened_again.recv().await {
+                cx.update(|cx| {
+                    windows::open_main(cx);
+                    let main = Hub::global(cx).read(cx).main_window;
+                    if let Some(main) = main.filter(|_| !token.is_empty()) {
+                        main.update(cx, |_, window, _| front::bring(window, &token)).ok();
+                    }
+                });
             }
         })
         .detach();

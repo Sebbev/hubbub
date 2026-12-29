@@ -233,6 +233,9 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tray-icon",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "windows-sys 0.61.2",
 ]
 
@@ -5918,6 +5921,7 @@ dependencies = [
  "anyhow",
  "block2 0.6.2",
  "embed-resource",
+ "gtk",
  "muda",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

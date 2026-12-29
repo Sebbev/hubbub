@@ -877,6 +877,25 @@ impl Workspace {
         self.focus_active(window, cx);
     }
 
+    /// The user closes the window. Returns whether it goes now, or a question comes first.
+    pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match windows::keeps_running(cx) {
+            Some(true) => {}
+            Some(false) => cx.quit(),
+            None => {
+                self.ask_to_close(window, cx);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.may_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
     pub fn ask_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.asking_to_close = true;
         self.dialog_focus.focus(window, cx);
@@ -1256,7 +1275,9 @@ impl Workspace {
             );
         // Out of the flow, or the bar would grow to fit every tab and push the
         // buttons out of the window.
-        ui::title_bar(window).h(TABS).child(
+        // On Linux, the button in it doesn't ask `on_window_should_close`.
+        let close = cx.listener(|this, _, window, cx| this.close_window(window, cx));
+        ui::title_bar(window).h(TABS).on_close_window(close).child(
             div().relative().size_full().child(
                 div()
                     .absolute()
@@ -1778,11 +1799,7 @@ impl Render for Workspace {
                 } else if let Some(id) = this.focused_slot().map(Slot::id) {
                     this.close(id, window, cx);
                 } else {
-                    match this.hub.read(cx).settings.keep_running_in_background {
-                        Some(true) => window.remove_window(),
-                        Some(false) => cx.quit(),
-                        None => this.ask_to_close(window, cx),
-                    }
+                    this.close_window(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step(1, window, cx)))

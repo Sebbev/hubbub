@@ -31,6 +31,12 @@ enum Msg {
 fn main() -> Result<()> {
     let path = std::env::args_os().nth(1).map(PathBuf::from);
     let path = path.context("Hubbub starts this program")?;
+    // WebKit can leave files in the folder it was started from.
+    #[cfg(target_os = "linux")]
+    if let Some(folder) = path.parent().filter(|folder| folder.is_absolute()) {
+        std::fs::create_dir_all(folder)?;
+        std::env::set_current_dir(folder)?;
+    }
 
     let events = EventLoopBuilder::<Msg>::with_user_event().build();
     let to_loop = events.create_proxy();
@@ -105,9 +111,24 @@ impl Host for Frame {
         }
         let scale = window.scale_factor();
         let at = window.outer_position().ok()?.to_logical::<f64>(scale);
-        let size = window.inner_size().to_logical::<f64>(scale);
+        let size = inner_size(window);
         Some([at.x, at.y, size.width, size.height])
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn inner_size(window: &Window) -> LogicalSize<f64> {
+    window.inner_size().to_logical(window.scale_factor())
+}
+
+/// tao counts the title bar and shadow that GTK draws as well, so the window
+/// would get larger every time.
+#[cfg(target_os = "linux")]
+fn inner_size(window: &Window) -> LogicalSize<f64> {
+    use gtk::prelude::GtkWindowExt;
+    use tao::platform::unix::WindowExtUnix;
+    let (width, height) = window.gtk_window().size();
+    LogicalSize::new(width.into(), height.into())
 }
 
 struct Player {
@@ -126,10 +147,13 @@ impl Player {
             .with_title("Hubbub Player")
             .with_visible(false)
             .with_always_on_top(saved.keep_on_top)
-            .with_background_color((0, 0, 0, 255))
             // Twitch requires at least this much room for its player.
             .with_min_inner_size(LogicalSize::new(400., 300.))
             .with_inner_size(LogicalSize::new(960., 540.));
+        // GTK would draw the menu's dark text on it.
+        if !cfg!(target_os = "linux") {
+            builder = builder.with_background_color((0, 0, 0, 255));
+        }
         if let Some([x, y, width, height]) = saved.window {
             builder = builder.with_inner_size(LogicalSize::new(width, height));
             let on_a_screen = target.available_monitors().any(|m| {
@@ -160,6 +184,12 @@ impl Player {
             // saved: the window would get smaller every time.
             let [_, _, width, height] = saved.window.unwrap_or([0., 0., 960., 540.]);
             window.set_inner_size(LogicalSize::new(width, height));
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            use tao::platform::unix::WindowExtUnix;
+            menu.init_for_gtk_window(window.gtk_window(), window.default_vbox())?;
         }
 
         let mut context = WebContext::new(Some(path.with_file_name("profile")));

@@ -717,14 +717,20 @@ impl SettingsView {
             }
         });
         div()
-            .child(ui::setting(
-                "Keep chats running with the window closed",
-                "Mentions still notify you, and logs stay complete",
-                self.toggle("background", s.keep_running_in_background == Some(true), |s, on| {
-                    s.keep_running_in_background = Some(on);
-                }),
-                &p,
-            ))
+            .when(crate::tray::EXISTS, |d| {
+                d.child(ui::setting(
+                    "Keep chats running with the window closed",
+                    "Mentions still notify you, and logs stay complete",
+                    self.toggle(
+                        "background",
+                        s.keep_running_in_background == Some(true),
+                        |s, on| {
+                            s.keep_running_in_background = Some(on);
+                        },
+                    ),
+                    &p,
+                ))
+            })
             .child(ui::setting(
                 "Keep chat logs",
                 "Also brings back recent messages when you reopen. Saved on this computer only.",
