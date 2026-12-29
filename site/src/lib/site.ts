@@ -13,7 +13,7 @@ export const code = 'https://github.com/Sebbev/hubbub';
 export const support = 'support@hubbub.chat';
 
 /** The newest release. A workflow changes this when one is published, so keep it on one line. */
-export const version = '0.6.0';
+export const version = '0.6.1';
 
 /** Put the address of each installer here once it is published. These always give the newest. */
 export const downloads: {
