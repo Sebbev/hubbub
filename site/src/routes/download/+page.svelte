@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Article from '#lib/Article.svelte';
 	import Seo from '#lib/Seo.svelte';
-	import { code, downloads, iphone, linux, version } from '#lib/site.js';
+	import { code, downloads, guide, iphone, linux, version } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
 	const count = (system: string) => track('download', { system, from: 'download' });
@@ -72,7 +72,7 @@
 		<pre><code>{install}</code></pre>
 		<p>{note}</p>
 	{/each}
-	<h3>New versions, and other Linux systems</h3>
+	<h3>New versions on Linux</h3>
 	<p>
 		Hubbub tells you when there is a new version. Delete the old file, and download the new one from
 		this page, so it gets the same name.
@@ -82,10 +82,11 @@
 		still running, you keep using the old one until you quit it and start it again. Your settings
 		and chat logs are kept.
 	</p>
+	<h3>Arch, openSUSE and other Linux systems</h3>
 	<p>
-		On other Linux systems you
-		<a href="{code}#run" onclick={() => track('github', { from: 'build' })}>
-			build it from the code
+		There is no download for these, but you can build Hubbub yourself. There is a
+		<a href={guide} onclick={() => track('github', { from: 'build' })}>
+			guide for building it on Arch, openSUSE and others
 		</a>.
 	</p>
 

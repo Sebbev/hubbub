@@ -9,6 +9,9 @@ export const listed = origin === home;
 /** Where the code is. */
 export const code = 'https://github.com/Sebbev/hubbub';
 
+/** How to build it on a Linux system without a download. */
+export const guide = `${code}/blob/main/BUILD-LINUX.md`;
+
 /** Where people can write to us. */
 export const support = 'support@hubbub.chat';
 
