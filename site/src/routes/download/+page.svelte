@@ -81,10 +81,17 @@
 	</p>
 	<p>Your system needs Flatpak. Open a terminal in the folder you downloaded it to, and run:</p>
 	<pre><code>{flatpak.install}</code></pre>
-	<p>The first time, it may also download what Hubbub needs to run, so it can take a while.</p>
 	<p>
-		So far we have only tried it on Fedora 45, so <a href="/support/">tell us</a> how it goes on yours.
-		Streamer mode can't see when OBS runs in this version, so you turn it on yourself.
+		If Flatpak asks to add Flathub, answer yes. It gets what Hubbub needs from there, so the first
+		time can take a while.
+	</p>
+	<p>
+		We have tried it on Fedora, Arch, openSUSE Tumbleweed and Ubuntu 26.04. On Ubuntu 24.04, use the
+		Ubuntu download above instead, because the Flatpak has no tray icon or notifications there.
+	</p>
+	<p>
+		Streamer mode can't see when OBS runs in the Flatpak, so you turn it on yourself. Is something
+		not working on your system? <a href="/support/">Tell us</a>.
 	</p>
 	<p>
 		You can also build Hubbub from the code. There is a

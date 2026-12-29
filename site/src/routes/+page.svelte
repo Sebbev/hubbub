@@ -59,7 +59,7 @@
 			'tux_tilda',
 			'#7c9cff',
 			'does it run on Linux?',
-			'Yes, there are downloads for Fedora and Ubuntu. For other systems there is a Flatpak, so far only tried on Fedora, or you can build it yourself.',
+			'Yes, there are downloads for Fedora and Ubuntu. For Arch, openSUSE and others there is a Flatpak, or you can build it yourself.',
 			['See the Linux downloads', '/download/#linux']
 		],
 		[
