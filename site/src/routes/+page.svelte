@@ -22,7 +22,8 @@
 			'sannaplays',
 			'#e070d8',
 			'does it have 7TV',
-			"Yes, and BetterTTV, FrankerFaceZ and Twitch's own. FrankerFaceZ's effects work too, like ffzW for a wide one. The emote menu has a tab for each, with your sub emotes sorted by channel. Or type : and two letters and it suggests some."
+			"Yes, and BetterTTV, FrankerFaceZ and Twitch's own. FrankerFaceZ's effects work too, like ffzW for a wide one. The emote menu has a tab for each, with your sub emotes sorted by channel. Or type : and two letters and it suggests some.",
+			['More about emotes', '/twitch-emotes-7tv-bttv-ffz/']
 		],
 		[
 			'quietfox',

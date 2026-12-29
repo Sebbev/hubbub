@@ -59,6 +59,7 @@ export const pages = [
 	{ path: '/', name: 'Hubbub' },
 	{ path: '/download/', name: 'Download' },
 	{ path: '/multiple-twitch-chats/', name: 'Several Twitch chats at once' },
+	{ path: '/twitch-emotes-7tv-bttv-ffz/', name: '7TV, BTTV and FFZ emotes' },
 	{ path: '/twitch-mention-notifications/', name: 'Mention notifications' },
 	{ path: '/twitch-chat-logs/', name: 'Finding old messages' },
 	{ path: '/twitch-mod-commands/', name: 'Twitch mod commands' },
