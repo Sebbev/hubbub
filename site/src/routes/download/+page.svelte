@@ -63,18 +63,24 @@
 
 	<h2 id="linux">Linux</h2>
 	<p>There are downloads for Fedora and Ubuntu, on 64-bit Intel and AMD computers.</p>
-	{#each linux as { id, name, versions, file, install } (id)}
+	{#each linux as { id, name, versions, file, install, note } (id)}
 		<h3>{name} {versions}</h3>
 		<p>
 			<a class="button" href={file} onclick={() => count(id)}>Download for {name}</a>
 		</p>
 		<p>Then open a terminal in the folder you downloaded it to, and run:</p>
 		<pre><code>{install}</code></pre>
+		{#if note}<p>{note}</p>{/if}
 	{/each}
 	<h3>New versions, and other Linux systems</h3>
 	<p>
-		Hubbub tells you when there is a new version. Delete the old file, so the new one gets the same
-		name, and install it the same way.
+		Hubbub tells you when there is a new version. Delete the old file, and download the new one from
+		this page, so it gets the same name.
+	</p>
+	<p>
+		Quit Hubbub, also from its tray icon, and then install the new version the same way. If it is
+		still running, you keep using the old one until you quit it and start it again. Your settings
+		and chat logs are kept.
 	</p>
 	<p>
 		On other Linux systems you

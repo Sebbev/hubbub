@@ -21,21 +21,24 @@ export const downloads = {
 	mac: 'https://github.com/Sebbev/hubbub/releases/latest/download/Hubbub.dmg'
 };
 
-/** The Linux systems with a download, the versions it was tested on, and how to install it. */
+/** The Linux systems with a download, the versions it was tested on, how to install it, and
+ * what to know when it does. */
 export const linux = [
 	{
 		id: 'fedora',
 		name: 'Fedora',
 		versions: '44 and 45',
 		file: 'https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.rpm',
-		install: 'sudo dnf install ./hubbub.rpm'
+		install: 'sudo dnf install ./hubbub.rpm',
+		note: 'It says "skipped OpenPGP checks", because the package isn\'t signed. It installs anyway.'
 	},
 	{
 		id: 'ubuntu',
 		name: 'Ubuntu',
 		versions: '24.04 and newer',
 		file: 'https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.deb',
-		install: 'sudo apt install ./hubbub.deb'
+		install: 'sudo apt install ./hubbub.deb',
+		note: ''
 	}
 ];
 
