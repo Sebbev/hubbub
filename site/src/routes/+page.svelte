@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ChatDemo from '#lib/ChatDemo.svelte';
 	import Seo from '#lib/Seo.svelte';
-	import { downloads, iphone, linux, version } from '#lib/site.js';
+	import { downloads, iphone, version } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
 	const asked = [
@@ -57,7 +57,7 @@
 			'commuter_kim',
 			'#e070d8',
 			'is there a phone app?',
-			'There is an early test version for iPhone, and anyone can try it. The link is under Get Hubbub, below. There is none for Android.'
+			'There is an early test version for iPhone, and anyone can try it. The link is on the download page. There is none for Android.'
 		],
 		[
 			'TurboToast',
@@ -120,20 +120,16 @@
 						</svg>
 						<span>Download Hubbub <small>{version} for Mac with Apple chip</small></span>
 					</a>
-					<div class="linux">
-						{#each linux as { id, name, file } (id)}
-							<a
-								class="button"
-								href={file}
-								onclick={() => track('download', { system: id, from: 'intro' })}
-							>
-								<svg viewBox="0 0 24 24" aria-hidden="true">
-									<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
-								</svg>
-								<span>{name} <small>Download {version}</small></span>
-							</a>
-						{/each}
-					</div>
+					<a
+						class="button linux"
+						href="/download/#linux"
+						onclick={() => track('get-it', { from: 'intro' })}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true">
+							<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
+						</svg>
+						<span>Download Hubbub <small>{version} for Fedora or Ubuntu</small></span>
+					</a>
 					<a
 						class="button iphone"
 						href={iphone}
@@ -148,16 +144,9 @@
 					</a>
 				</div>
 				<p class="more">
-					<a href="/download/" onclick={() => track('get-it', { from: 'more' })}>More downloads</a>
-					<span class="help">
-						<a class="windows" href="/download/#windows">Windows warns you?</a>
-						<a class="linux" href="/download/#linux">How to install it</a>
-					</span>
-				</p>
-				<p class="phone">
-					Also <a href="/download/#iphone" onclick={() => track('get-it', { from: 'phone' })}>
-						on iPhone
-					</a>, as an early test.
+					<a href="/download/" onclick={() => track('get-it', { from: 'more' })}>
+						Other systems and install help
+					</a>
 				</p>
 			</div>
 		</div>
@@ -302,19 +291,6 @@
 		font-size: 1.12rem;
 		line-height: 1.3;
 	}
-	/* Takes no room elsewhere, since the two may end up below each other. */
-	.offers .linux {
-		display: none;
-		flex-wrap: wrap;
-		grid-area: 1 / 1;
-		gap: 0.6rem;
-	}
-	:global([data-system='linux']) .offers .linux {
-		display: flex;
-	}
-	.linux .button {
-		padding-inline: 1.2rem;
-	}
 	.offers svg {
 		flex: none;
 		width: 1.7rem;
@@ -326,30 +302,13 @@
 		font-weight: 400;
 	}
 	.intro .more {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0 1.5rem;
 		margin-top: 0.3rem;
 		font-size: 1rem;
-	}
-	.help {
-		display: grid;
-		justify-items: start;
-	}
-	.help a {
-		grid-area: 1 / 1;
 	}
 	/* Room for a finger. */
 	.more a {
+		display: inline-block;
 		padding-block: 0.65rem;
-	}
-	.intro .phone {
-		margin-top: 0.3rem;
-		font-size: 1rem;
-	}
-	/* The button already says it there. */
-	:global([data-system='iphone']) .phone {
-		display: none;
 	}
 	.windows,
 	.mac,
