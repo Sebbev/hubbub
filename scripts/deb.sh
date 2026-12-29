@@ -35,7 +35,7 @@ Section: net
 Priority: optional
 Homepage: https://hubbub.chat
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Depends: $libraries, libvulkan1, libwayland-client0, xdg-utils, gstreamer1.0-libav, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad
+Depends: $libraries, ca-certificates, libvulkan1, libwayland-client0, xdg-utils, gstreamer1.0-libav, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad
 Recommends: mesa-vulkan-drivers
 Description: Native chat app for Twitch
  A chat app for viewers, moderators and streamers, with tabs, split views, emotes,
