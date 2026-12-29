@@ -20,8 +20,10 @@ Use it as just a chat, or open the stream beside it when you want to.
 - **Stream:** change title, category and chat modes, follow what happens in one list, and run
   ads, raids, shoutouts, polls and predictions. Streamer mode hides private things while OBS runs.
 
-**[Download for Windows](https://github.com/Sebbev/hubbub/releases/latest)** or
-**[for Mac](https://github.com/Sebbev/hubbub/releases/latest/download/Hubbub.dmg)** (Apple chips, M1 or newer)
+**[Download for Windows](https://github.com/Sebbev/hubbub/releases/latest)**,
+**[Mac](https://github.com/Sebbev/hubbub/releases/latest/download/Hubbub.dmg)** (Apple chips, M1 or newer),
+**[Fedora](https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.rpm)** or
+**[Ubuntu](https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.deb)**
 
 It is an early version. Windows may warn that the publisher is unknown: choose "More info", then
 "Run anyway". On a Mac with an Intel chip you build it yourself.
