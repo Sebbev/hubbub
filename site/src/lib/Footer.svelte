@@ -1,80 +1,40 @@
 <script lang="ts">
+	import { page } from '$app/state';
 	import logo from '#lib/assets/favicon.svg';
 	import { code, downloads, iphone, linux, pages } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
-	const out = downloads.windows || downloads.mac;
+	const systems = [
+		['windows', 'Windows', downloads.windows],
+		['mac', 'Mac', downloads.mac],
+		...linux.map(({ id, name, file }) => [id, name, file])
+	];
 </script>
 
 <div class="field">
-	<footer id="get">
-		<img src={logo} alt="" width="150" height="150" />
-		<div>
-			{#if out}
+	<footer>
+		{#if page.route.id !== '/download'}
+			<img src={logo} alt="" width="150" height="150" />
+			<div>
 				<h2>Get Hubbub</h2>
 				<div class="downloads">
-					{#if downloads.windows}
-						<div>
-							<a
-								class="button"
-								href={downloads.windows}
-								onclick={() => track('download', { system: 'windows' })}
-							>
-								Download for Windows
-							</a>
-							<p>For Windows 10 (version 1809) or newer, 64-bit.</p>
-							<p>
-								Windows may warn that it doesn't know the installer. Choose More info, then Run
-								anyway.
-							</p>
-						</div>
-					{/if}
-					{#if downloads.mac}
-						<div>
-							<a
-								class="button"
-								href={downloads.mac}
-								onclick={() => track('download', { system: 'mac' })}
-							>
-								Download for Mac
-							</a>
-							<p>For Macs with an Apple chip (M1 or newer) and macOS 12 or newer.</p>
-							<p>It doesn't run on Intel Macs.</p>
-						</div>
-					{/if}
-					<h3>Linux</h3>
-					{#each linux as { id, name, versions, file, install } (id)}
-						<div>
-							<a class="button" href={file} onclick={() => track('download', { system: id })}>
-								Download for {name}
-							</a>
-							<p>For {name} {versions}, on 64-bit Intel and AMD computers.</p>
-							<p>
-								Open a terminal in the folder you downloaded it to, and run
-								<code>{install}</code>
-							</p>
-						</div>
-					{/each}
-					<p class="note">
-						Hubbub tells you when there is a new version. Install that one the same way. On other
-						Linux systems you
-						<a href="{code}#run" onclick={() => track('github', { from: 'build' })}>
-							build it from the code
-						</a>.
-					</p>
-					<div>
-						<a class="button" href={iphone} onclick={() => track('download', { system: 'iphone' })}>
-							Try it on iPhone
+					{#each systems as [id, name, file] (id)}
+						<a
+							class="button"
+							href={file}
+							aria-label="Download for {name}"
+							onclick={() => track('download', { system: id })}
+						>
+							{name}
 						</a>
-						<p>An early test version, for iOS 26 or newer.</p>
-						<p>You install it with TestFlight, Apple's own app for trying apps early.</p>
-					</div>
+					{/each}
+					<a class="button" href={iphone} onclick={() => track('download', { system: 'iphone' })}>
+						iPhone test version
+					</a>
 				</div>
-			{:else}
-				<h2>Almost ready</h2>
-				<p>Hubbub isn't out yet. The downloads will be right here.</p>
-			{/if}
-		</div>
+				<p><a href="/download/">What Hubbub needs, and how to install it</a></p>
+			</div>
+		{/if}
 		<nav aria-label="More pages">
 			{#each pages.slice(1) as { path, name } (path)}
 				<a href={path}>{name}</a>
@@ -109,42 +69,10 @@
 	}
 
 	.downloads {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 24rem));
-		gap: 1.8rem 3rem;
-		margin-bottom: 1.8rem;
-	}
-
-	.downloads .button {
-		margin-bottom: 0.9rem;
-	}
-
-	.downloads p + p {
-		margin-top: 0.4rem;
-	}
-
-	.downloads h3 {
-		grid-column: 1 / -1;
-		margin-bottom: -0.9rem;
-		font-size: 1.5rem;
-	}
-	.downloads .note {
-		grid-column: 1 / -1;
-		max-width: 42rem;
-		margin-top: 0;
-	}
-
-	code {
-		display: block;
-		width: fit-content;
-		max-width: 100%;
-		margin-top: 0.4rem;
-		padding: 0.35rem 0.7rem;
-		border-radius: 0.4rem;
-		background: var(--ink);
-		color: var(--cream);
-		font-size: 0.92rem;
-		overflow-wrap: anywhere;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.7rem;
+		margin-bottom: 1.2rem;
 	}
 
 	.small {

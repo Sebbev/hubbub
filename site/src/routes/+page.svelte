@@ -84,78 +84,81 @@
 					as you like and it keeps up, even when everyone talks at once. Turn chat up and see.
 				</p>
 				<p>Use it as just a chat, or open the stream beside it when you want to.</p>
-				{#if downloads.windows && downloads.mac}
-					<!-- One of these shows. The script in app.html picks which. -->
-					<div class="offers">
-						<a class="button any" href="#get" onclick={() => track('get-it', { from: 'intro' })}>
-							<svg viewBox="0 0 24 24" aria-hidden="true">
-								<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
-							</svg>
-							<span>Download Hubbub <small>{version} for Windows, Mac and Linux</small></span>
-						</a>
-						<a
-							class="button windows"
-							href={downloads.windows}
-							onclick={() => track('download', { system: 'windows', from: 'intro' })}
-						>
-							<svg viewBox="0 0 24 24" aria-hidden="true">
-								<path
-									d="M2 2h9.5v9.5H2zM12.5 2H22v9.5h-9.5zM2 12.5h9.5V22H2zM12.5 12.5H22V22h-9.5z"
-								/>
-							</svg>
-							<span>Download Hubbub <small>{version} for Windows</small></span>
-						</a>
-						<a
-							class="button mac"
-							href={downloads.mac}
-							onclick={() => track('download', { system: 'mac', from: 'intro' })}
-						>
-							<svg viewBox="0 0 24 24" aria-hidden="true">
-								<path
-									d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"
-								/>
-							</svg>
-							<span>Download Hubbub <small>{version} for Mac with Apple chip</small></span>
-						</a>
-						<div class="linux">
-							{#each linux as { id, name, file } (id)}
-								<a
-									class="button"
-									href={file}
-									onclick={() => track('download', { system: id, from: 'intro' })}
-								>
-									<svg viewBox="0 0 24 24" aria-hidden="true">
-										<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
-									</svg>
-									<span>{name} <small>Download {version}</small></span>
-								</a>
-							{/each}
-						</div>
-						<a
-							class="button iphone"
-							href={iphone}
-							onclick={() => track('download', { system: 'iphone', from: 'intro' })}
-						>
-							<svg viewBox="0 0 24 24" aria-hidden="true">
-								<path
-									d="M8 1h8a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3zm-.5 4v13h9V5zM10.5 19.7V21h3v-1.3z"
-								/>
-							</svg>
-							<span>Try it on iPhone <small>Test version, needs iOS 26</small></span>
-						</a>
+				<!-- One of these shows. The script in app.html picks which. -->
+				<div class="offers">
+					<a
+						class="button any"
+						href="/download/"
+						onclick={() => track('get-it', { from: 'intro' })}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true">
+							<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
+						</svg>
+						<span>Download Hubbub <small>{version} for Windows, Mac and Linux</small></span>
+					</a>
+					<a
+						class="button windows"
+						href={downloads.windows}
+						onclick={() => track('download', { system: 'windows', from: 'intro' })}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true">
+							<path
+								d="M2 2h9.5v9.5H2zM12.5 2H22v9.5h-9.5zM2 12.5h9.5V22H2zM12.5 12.5H22V22h-9.5z"
+							/>
+						</svg>
+						<span>Download Hubbub <small>{version} for Windows</small></span>
+					</a>
+					<a
+						class="button mac"
+						href={downloads.mac}
+						onclick={() => track('download', { system: 'mac', from: 'intro' })}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true">
+							<path
+								d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"
+							/>
+						</svg>
+						<span>Download Hubbub <small>{version} for Mac with Apple chip</small></span>
+					</a>
+					<div class="linux">
+						{#each linux as { id, name, file } (id)}
+							<a
+								class="button"
+								href={file}
+								onclick={() => track('download', { system: id, from: 'intro' })}
+							>
+								<svg viewBox="0 0 24 24" aria-hidden="true">
+									<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
+								</svg>
+								<span>{name} <small>Download {version}</small></span>
+							</a>
+						{/each}
 					</div>
-					<p class="more">
-						<a href="#get" onclick={() => track('get-it', { from: 'more' })}>More downloads</a>
-						<span class="help">
-							<a class="windows" href="#get">Windows warns you?</a>
-							<a class="linux" href="#get">How to install it</a>
-						</span>
-					</p>
-					<p class="phone">
-						Also <a href="#get" onclick={() => track('get-it', { from: 'phone' })}>on iPhone</a>, as
-						an early test.
-					</p>
-				{/if}
+					<a
+						class="button iphone"
+						href={iphone}
+						onclick={() => track('download', { system: 'iphone', from: 'intro' })}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true">
+							<path
+								d="M8 1h8a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3zm-.5 4v13h9V5zM10.5 19.7V21h3v-1.3z"
+							/>
+						</svg>
+						<span>Try it on iPhone <small>Test version, needs iOS 26</small></span>
+					</a>
+				</div>
+				<p class="more">
+					<a href="/download/" onclick={() => track('get-it', { from: 'more' })}>More downloads</a>
+					<span class="help">
+						<a class="windows" href="/download/#windows">Windows warns you?</a>
+						<a class="linux" href="/download/#linux">How to install it</a>
+					</span>
+				</p>
+				<p class="phone">
+					Also <a href="/download/#iphone" onclick={() => track('get-it', { from: 'phone' })}>
+						on iPhone
+					</a>, as an early test.
+				</p>
 			</div>
 		</div>
 		<ChatDemo />

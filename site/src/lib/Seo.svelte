@@ -21,9 +21,7 @@
 				url,
 				image: `${origin}/og.png`,
 				sameAs: code,
-				downloadUrl: [downloads.windows, downloads.mac, ...linux.map(({ file }) => file)].filter(
-					Boolean
-				)
+				downloadUrl: [downloads.windows, downloads.mac, ...linux.map(({ file }) => file)]
 			}
 		]
 	});

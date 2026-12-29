@@ -15,11 +15,8 @@ export const support = 'support@hubbub.chat';
 /** The newest release. A workflow changes this when one is published, so keep it on one line. */
 export const version = '0.6.0';
 
-/** Put the address of each installer here once it is published. These always give the newest. */
-export const downloads: {
-	windows: string | null;
-	mac: string | null;
-} = {
+/** The installers in the newest release, whichever that is. */
+export const downloads = {
 	windows: 'https://github.com/Sebbev/hubbub/releases/latest/download/HubbubSetup.exe',
 	mac: 'https://github.com/Sebbev/hubbub/releases/latest/download/Hubbub.dmg'
 };
@@ -48,6 +45,7 @@ export const iphone = 'https://testflight.apple.com/join/F5eeq5XJ';
 /** Every page, for the sitemap and the links at the bottom. */
 export const pages = [
 	{ path: '/', name: 'Hubbub' },
+	{ path: '/download/', name: 'Download' },
 	{ path: '/multiple-twitch-chats/', name: 'Several Twitch chats at once' },
 	{ path: '/twitch-mention-notifications/', name: 'Mention notifications' },
 	{ path: '/twitch-chat-logs/', name: 'Finding old messages' },

@@ -9,7 +9,7 @@
 	<nav aria-label="Main">
 		<a href="/#moderating">Moderating</a>
 		<a href="/#questions">Questions</a>
-		<a href="#get" onclick={() => track('get-it', { from: 'top' })}>Get it</a>
+		<a href="/download/" onclick={() => track('get-it', { from: 'top' })}>Get it</a>
 		<a href={code} onclick={() => track('github', { from: 'top' })}>GitHub</a>
 	</nav>
 </header>
