@@ -12,6 +12,7 @@ Use it as just a chat, or open the stream beside it when you want to.
 - **Chat:** tabs, split views and windows you drag into place, with emotes from Twitch, BetterTTV, FrankerFaceZ and 7TV.
   An emote picker, mentions you can answer from one place, search, saved logs, your own commands, and a list of who is live.
 - **Watch, if you like:** Twitch's own player, beside the chats or, on Windows, in a window of its own.
+  On Linux it always has its own window.
   Nothing plays until you open it.
 - **Moderate:** pick a message and time out, ban, remove or undo with single keys. AutoMod holds
   and unban requests from all your channels are in one queue. Write private notes about people,
@@ -23,18 +24,27 @@ Use it as just a chat, or open the stream beside it when you want to.
 **[for Mac](https://github.com/Sebbev/hubbub/releases/latest/download/Hubbub.dmg)** (Apple chips, M1 or newer)
 
 It is an early version. Windows may warn that the publisher is unknown: choose "More info", then
-"Run anyway". On a Mac with an Intel chip you build it yourself. Linux hasn't been tried.
+"Run anyway". On a Mac with an Intel chip you build it yourself. The same goes for
+Linux: Hubbub runs on Fedora, but there is no download for it yet.
 
 ## Parts
 
 - `crates/core`: connections, emotes, badges, logs, sign-in and moderation. No UI, so mobile can use it later.
 - `crates/app`: the desktop app.
-- `crates/player`: Twitch's web player with its own saved sign-in. The app shows it beside the chats; on Windows it can also be a window and process of its own.
+- `crates/player`: Twitch's web player with its own saved sign-in. The app shows it beside the chats; on Windows it can also be a window and process of its own, and on Linux it always is.
 - `crates/player_link`: how the player behaves in either place, and the messages between it and the app.
 - `crates/stress`: a frame-rate test with thousands of messages.
 - `site`: the website.
 
 ## Run
+
+On Fedora, install these once, and Rust from <https://rustup.rs>:
+
+    sudo dnf install gcc dbus-devel fontconfig-devel libxkbcommon-x11-devel gtk3-devel webkit2gtk4.1-devel
+
+GPUI needs Rust 1.100 or newer; `rustup update` brings an older one up to date.
+
+Then build both programs and start the app:
 
     cargo build --release -p player    # not needed on macOS
     cargo run --release -p app
@@ -50,8 +60,6 @@ tools bring the compiler and the Windows SDK:
     winget install Git.Git
     winget install Rustlang.Rustup
     winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-
-GPUI needs Rust 1.100 or newer; `rustup update` brings an older one up to date.
 
 Then build both programs and start the app:
 
