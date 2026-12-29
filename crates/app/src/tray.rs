@@ -1,9 +1,5 @@
 //! The icon in the menu bar (macOS) or notification area (Windows).
 
-/// Whether there can be an icon. Without one, nothing brings back an app whose
-/// windows are all closed.
-pub const EXISTS: bool = cfg!(any(target_os = "macos", windows));
-
 #[cfg(any(target_os = "macos", windows))]
 mod icon {
     use crate::{hub::Hub, windows};

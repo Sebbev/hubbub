@@ -32,6 +32,7 @@ mod system;
 #[cfg(test)]
 mod tests;
 mod theme;
+#[cfg_attr(target_os = "linux", path = "tray_linux.rs")]
 mod tray;
 mod ui;
 mod updates;
@@ -219,13 +220,7 @@ fn main() {
         #[cfg(target_os = "linux")]
         cx.spawn(async move |cx| {
             while let Some(token) = opened_again.recv().await {
-                cx.update(|cx| {
-                    windows::open_main(cx);
-                    let main = Hub::global(cx).read(cx).main_window;
-                    if let Some(main) = main.filter(|_| !token.is_empty()) {
-                        main.update(cx, |_, window, _| front::bring(window, &token)).ok();
-                    }
-                });
+                cx.update(|cx| front::open(&token, cx));
             }
         })
         .detach();

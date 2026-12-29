@@ -24,7 +24,7 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["sync"] }
 toml = "1"
 
-# Linux needs GTK for a tray icon, so the tray is macOS and Windows only for now.
+# On Linux this one would need GTK.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tray-icon = "0.29"
 
@@ -36,8 +36,10 @@ player = { path = "../player" }
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
-# To come forward when started again. The same versions as GPUI's.
+# The tray icon, and coming forward when started again. The Wayland parts are the
+# same versions as GPUI's.
 [target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
 raw-window-handle = "0.6"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"

@@ -270,6 +270,8 @@ pub struct Hub {
     style_revision: u64,
     animating: bool,
     pub main_window: Option<AnyWindowHandle>,
+    /// Whether there is a tray icon, or on macOS one in the menu bar.
+    pub tray: bool,
     pub popouts: HashMap<String, AnyWindowHandle>,
     /// User popups with a window of their own.
     pub cards: Vec<(WeakEntity<UserCard>, AnyWindowHandle)>,
@@ -349,6 +351,8 @@ impl Hub {
                 style_revision: 0,
                 animating: false,
                 main_window: None,
+                // Linux finds out later.
+                tray: cfg!(any(target_os = "macos", windows)),
                 popouts: HashMap::new(),
                 cards: Vec::new(),
                 carried: None,
