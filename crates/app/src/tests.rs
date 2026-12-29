@@ -639,6 +639,44 @@ fn chats_keep_running_with_the_window_closed(cx: &mut TestAppContext) {
     assert_eq!(cx.cx.update(|cx| cx.windows().len()), 1, "and it opens again");
 }
 
+/// There is no tray icon to get the window back with. The button in the title bar
+/// is drawn by the app here, and closes the window without the system asking.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn never_runs_without_a_window_on_linux(cx: &mut TestAppContext) {
+    let mut app = start("no-tray", &[&["ann"], &["bob"]], cx);
+    app.resize(1200., 800.);
+    app.keys("main-shift-o");
+    let bob = app.hub.read_with(app.cx, |hub, _| hub.popouts.values().next().copied());
+    let mut own = gpui::VisualTestContext::from_window(bob.unwrap(), app.cx);
+    own.run_until_parked();
+    let ours = gpui::Decorations::Client { tiling: gpui::Tiling::tiled() };
+    own.simulate_window_decorations_change(bob.unwrap(), ours);
+    own.update(|window, _| window.refresh());
+    own.run_until_parked();
+    let corner = own.update(|window, _| window.viewport_size().width);
+    own.simulate_click(point(corner - px(17.), px(17.)), Modifiers::default());
+    own.run_until_parked();
+    let left = app.hub.read_with(app.cx, |hub, _| hub.settings.workspace.popouts.len());
+    assert_eq!(left, 0, "a chat whose window was closed doesn't come back");
+
+    // Such as with the settings of another computer.
+    for chosen in [None, Some(true), Some(false)] {
+        app.hub.update(app.cx, |hub, cx| {
+            hub.change(cx, |s| s.keep_running_in_background = chosen);
+        });
+        assert_eq!(app.cx.update(|_, cx| crate::windows::keeps_running(cx)), Some(false));
+    }
+    let main = app.cx.update(|window, _| window.window_handle());
+    app.cx.simulate_window_decorations_change(main, ours);
+    app.draw();
+    let App { cx, view, .. } = app;
+    drop(view);
+    cx.simulate_click(point(px(1200. - 17.), px(17.)), Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.cx.update(|cx| cx.windows().is_empty()));
+}
+
 /// Stands in for the player's process: what it was told, and a way to answer.
 #[derive(Clone, Default)]
 struct FakePlayer {

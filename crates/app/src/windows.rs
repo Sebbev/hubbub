@@ -10,7 +10,7 @@ use crate::{
     pane::PaneEvent,
     panels::ShowUser,
     select::DRAG,
-    ui,
+    tray, ui,
     workspace::{TABS, Workspace},
 };
 use chat_core::settings::{MENTIONS, Tab};
@@ -36,6 +36,8 @@ fn options(width: f32, height: f32, title: &str, cx: &mut App) -> WindowOptions 
         // Chat usually sits beside a game or stream, so it must not slow down
         // when another window has focus.
         inactive_frame_interval: None,
+        // Ties the windows to the app's launcher and icon.
+        app_id: cfg!(target_os = "linux").then(|| chat_core::APP_ID.to_owned()),
         ..options
     }
 }
@@ -57,6 +59,12 @@ fn put(options: &mut WindowOptions, corner: Point<Pixels>, near: Point<Pixels>, 
 }
 
 /// Brings the main window forward, opening it if needed.
+/// Whether the app stays when the main window closes; `None` until the user has chosen.
+pub fn keeps_running(cx: &App) -> Option<bool> {
+    let chosen = Hub::global(cx).read(cx).settings.keep_running_in_background;
+    if tray::EXISTS { chosen } else { Some(false) }
+}
+
 pub fn open_main(cx: &mut App) {
     let hub = Hub::global(cx);
     cx.activate(true);
@@ -84,14 +92,7 @@ pub fn open_main(cx: &mut App) {
         }
         let weak = view.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
-            match Hub::global(cx).read(cx).settings.keep_running_in_background {
-                Some(true) => true,
-                Some(false) => {
-                    cx.quit();
-                    true
-                }
-                None => weak.update(cx, |view, cx| view.ask_to_close(window, cx)).is_err(),
-            }
+            weak.update(cx, |view, cx| view.may_close(window, cx)).unwrap_or(true)
         });
         cx.new(|cx| Root::new(view, window, cx))
     });
@@ -550,12 +551,19 @@ impl Render for PopOut {
             .on_action(|_: &UndoModeration, _, cx| {
                 Hub::global(cx).update(cx, |hub, cx| hub.undo_last(cx));
             })
-            .on_action(cx.listener(move |_, _: &CloseChat, window, cx| {
+            .on_action(cx.listener({
+                let login = login.clone();
+                move |_, _: &CloseChat, window, cx| {
+                    closed(&login, cx);
+                    window.remove_window();
+                }
+            }))
+            .on_action(|_: &ShowSettings, _, cx| show_settings(cx))
+            // On Linux, its button doesn't ask `on_window_should_close`.
+            .child(TitleBar::new().h(px(38.)).on_close_window(move |_, window, cx| {
                 closed(&login, cx);
                 window.remove_window();
             }))
-            .on_action(|_: &ShowSettings, _, cx| show_settings(cx))
-            .child(TitleBar::new().h(px(38.)))
             .child(div().flex_1().min_h(px(0.)).child(self.pane.draw()))
     }
 }
