@@ -36,7 +36,15 @@ and one for Ubuntu 24.04, 26.04 and 26.10 and Debian 13:
 
 For a newer version, quit Hubbub, also from the tray, and do the same with the new file.
 Settings and logs stay, also if you remove Hubbub. The packages aren't signed.
-For other systems, [build it yourself](BUILD-LINUX.md).
+
+For other kinds of Linux there is a
+**[Flatpak](https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.flatpak)**, so far
+only tried on Fedora. Streamer mode can't turn on by itself in it. Or
+[build it yourself](BUILD-LINUX.md).
+
+    flatpak install --user ./hubbub.flatpak
+
+All of these need a 64-bit Intel or AMD computer.
 
 ## Parts
 
