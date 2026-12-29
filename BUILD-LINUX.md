@@ -67,7 +67,7 @@ This puts it in `/usr/local`, with a launcher in the menu:
 The two programs must stay in the same folder, since `hubbub` starts `player` from there.
 
 If you want an `.rpm` or `.deb` instead, `./scripts/bundle-linux.sh` makes one. It says what it
-needs.
+needs. `./scripts/bundle-linux.sh flatpak` makes a Flatpak.
 
 ## Update
 

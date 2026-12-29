@@ -527,8 +527,15 @@ impl SettingsView {
             ))
             .child(ui::setting(
                 "Streamer mode",
-                "No notifications. Hides whispers, the mod queue, what removed messages said, and \
-                 people's earlier messages. Automatic means while OBS or similar runs.",
+                // Nobody should count on what can't work.
+                if crate::system::flatpak().is_some() {
+                    "No notifications. Hides whispers, the mod queue, what removed messages said, \
+                     and people's earlier messages. Automatic doesn't work here, because a \
+                     Flatpak can't see whether OBS runs."
+                } else {
+                    "No notifications. Hides whispers, the mod queue, what removed messages said, \
+                     and people's earlier messages. Automatic means while OBS or similar runs."
+                },
                 ui::choices(
                     "streamer",
                     [

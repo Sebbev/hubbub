@@ -1,7 +1,7 @@
 //! The icon in the tray, for desktops that have one. It goes over D-Bus, so it
 //! needs no GTK. Many desktops have no tray, and it can also come and go.
 
-use crate::{front, hub::Hub, windows};
+use crate::{front, hub::Hub, system, windows};
 use chat_core::APP_NAME;
 use gpui::{App, AsyncApp, Entity};
 use ksni::{
@@ -118,8 +118,10 @@ pub fn install(cx: &mut App) {
     let notify = hub.read(cx).settings.notify.desktop;
     let item = Item { tx, mentions: 0, notify };
     // Asking the desktop can take a moment.
-    let started =
-        cx.background_executor().spawn(async move { item.assume_sni_available(true).spawn() });
+    let started = cx.background_executor().spawn(async move {
+        // A Flatpak may not take the name that trays usually have.
+        item.assume_sni_available(true).disable_dbus_name(system::flatpak().is_some()).spawn()
+    });
     cx.spawn(async move |cx| {
         let tray = match started.await {
             Ok(tray) => tray,

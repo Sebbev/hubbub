@@ -21,6 +21,7 @@ const LARGEST: u64 = 4096;
 pub fn only(settings: &Path) -> Option<UnboundedReceiver<String>> {
     // Only this user can open it, and it is emptied when they sign out.
     let folder = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let folder = folder.map(|folder| shared(folder, crate::system::flatpak()));
     let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
     let first = only_in(folder.as_deref(), settings, &token);
     if first.is_none() {
@@ -28,6 +29,14 @@ pub fn only(settings: &Path) -> Option<UnboundedReceiver<String>> {
         eprintln!("{} is already open", chat_core::APP_NAME);
     }
     first
+}
+
+/// Every start of a Flatpak has a folder of its own there, except for this one in it.
+fn shared(folder: PathBuf, flatpak: Option<String>) -> PathBuf {
+    match flatpak {
+        Some(id) => folder.join("app").join(id),
+        None => folder,
+    }
 }
 
 fn only_in(
@@ -147,6 +156,13 @@ mod tests {
         assert!(only_in(Some(&folder), Path::new("other.toml"), "").is_some());
         assert!(UnixStream::connect(&left[0]).is_ok(), "it listens again");
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn copies_of_a_flatpak_meet_in_its_own_folder() {
+        let at = |id: Option<&str>| shared("/run/user/1".into(), id.map(str::to_owned));
+        assert_eq!(at(None), Path::new("/run/user/1"));
+        assert_eq!(at(Some("a.b.C")), Path::new("/run/user/1/app/a.b.C"));
     }
 
     #[test]
