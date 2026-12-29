@@ -59,20 +59,25 @@
 	<ul>
 		<li>Your settings and your list of channels, in the app's own storage.</li>
 		<li>
-			Chat logs, also in the app's own storage. They are always on and are kept for 90 days. The app
-			has no setting for this yet.
+			Chat logs, also in the app's own storage. They are kept for 90 days, unless you choose another
+			time or turn them off in Settings. Messages that are deleted on Twitch stay in them, marked as
+			deleted. You can delete all the logs at once.
 		</li>
 		<li>
 			Your sign-in. You approve Hubbub on Twitch's page, and the key Twitch gives back is stored in
-			the iPhone's Keychain, for that phone only.
+			the iPhone's Keychain, for that phone only. Signing out deletes it and ends Hubbub's access at
+			Twitch, but leaves your chat logs.
 		</li>
+		<li>The people and words you hide.</li>
 		<li>The player's cookies, kept apart from Safari's.</li>
 	</ul>
 	<p>
 		The app talks to Twitch, BetterTTV, FrankerFaceZ, 7TV and api.ivr.fi for the same things as on
-		the computer. The three emote services can't be turned off there yet. It doesn't ask GitHub for
-		new versions, because updates come through Apple's TestFlight.
+		the computer. Each of the three emote services can be turned off in Settings, and then it isn't
+		asked. The app doesn't ask GitHub for new versions, because updates come through Apple's
+		TestFlight.
 	</p>
+	<p>Reporting a message opens Twitch's own report page. Hubbub sends nothing itself.</p>
 	<p>
 		Apple gives us crash reports, numbers on how the test version is used, and any feedback you send
 		through TestFlight. That comes from TestFlight, not from Hubbub itself.

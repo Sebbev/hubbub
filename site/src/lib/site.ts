@@ -26,6 +26,9 @@ export const downloads: {
 	linux: null
 };
 
+/** Where anyone can join the test of the iPhone app. */
+export const iphone = 'https://testflight.apple.com/join/F5eeq5XJ';
+
 /** What it can be downloaded for, as the texts put it. */
 export const systems = downloads.mac ? 'Windows and Mac' : 'Windows';
 

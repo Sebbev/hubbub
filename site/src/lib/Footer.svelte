@@ -1,6 +1,6 @@
 <script lang="ts">
 	import logo from '#lib/assets/favicon.svg';
-	import { code, downloads, pages } from '#lib/site.js';
+	import { code, downloads, iphone, pages } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
 	const out = downloads.windows || downloads.mac || downloads.linux;
@@ -53,6 +53,13 @@
 							</a>
 						</div>
 					{/if}
+					<div>
+						<a class="button" href={iphone} onclick={() => track('download', { system: 'iphone' })}>
+							Try it on iPhone
+						</a>
+						<p>An early test version, for iOS 26 or newer.</p>
+						<p>You install it with TestFlight, Apple's own app for trying apps early.</p>
+					</div>
 				</div>
 				{#if !downloads.linux}
 					<p>Linux will probably follow at some point.</p>
