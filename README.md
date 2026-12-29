@@ -3,7 +3,7 @@
 # Hubbub
 
 A native chat app for Twitch, for viewers, moderators and streamers. Written in Rust with
-[GPUI](https://www.gpui.rs), for Windows and macOS. More at [hubbub.chat](https://hubbub.chat).
+[GPUI](https://www.gpui.rs), for Windows, macOS and Linux. More at [hubbub.chat](https://hubbub.chat).
 
 Use it as just a chat, or open the stream beside it when you want to.
 
@@ -36,6 +36,7 @@ and one for Ubuntu 24.04, 26.04 and 26.10 and Debian 13:
 
 For a newer version, quit Hubbub, also from the tray, and do the same with the new file.
 Settings and logs stay, also if you remove Hubbub. The packages aren't signed.
+For other systems, [build it yourself](BUILD-LINUX.md).
 
 ## Parts
 
@@ -48,13 +49,8 @@ Settings and logs stay, also if you remove Hubbub. The packages aren't signed.
 
 ## Run
 
-On Fedora, install these once, and Rust from <https://rustup.rs>:
-
-    sudo dnf install gcc dbus-devel fontconfig-devel libxkbcommon-x11-devel gtk3-devel webkit2gtk4.1-devel
-
-On Ubuntu 24.04 they are these. The last one is for the player:
-
-    sudo apt install build-essential pkg-config libdbus-1-dev libfontconfig-dev libxkbcommon-x11-dev libgtk-3-dev libwebkit2gtk-4.1-dev gstreamer1.0-libav
+On Linux, [this guide](BUILD-LINUX.md) says what to install first on Fedora, Ubuntu, Arch and
+openSUSE, and how to add Hubbub to the menu.
 
 GPUI needs Rust 1.100 or newer; `rustup update` brings an older one up to date.
 
