@@ -3,7 +3,7 @@
 On Fedora, Ubuntu or Debian with an Intel or AMD chip, the
 [ready-made packages](https://hubbub.chat/download/#linux) are easier. Other systems with such a
 chip can use the [Flatpak](https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.flatpak).
-Build it yourself for ARM, or to change something.
+Build it yourself to change something, or for ARM, which nobody has tried yet.
 
 ## 1. Install what it needs
 

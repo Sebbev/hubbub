@@ -44,7 +44,7 @@ only tried on Fedora. Streamer mode can't turn on by itself in it. Or
 
     flatpak install --user ./hubbub.flatpak
 
-All of these need a 64-bit Intel or AMD computer.
+The downloads need a 64-bit Intel or AMD computer.
 
 ## Parts
 
