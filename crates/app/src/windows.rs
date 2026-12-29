@@ -37,7 +37,8 @@ fn options(width: f32, height: f32, title: &str, cx: &mut App) -> WindowOptions 
         // when another window has focus.
         inactive_frame_interval: None,
         // Ties the windows to the app's launcher and icon.
-        app_id: cfg!(target_os = "linux").then(|| chat_core::APP_ID.to_owned()),
+        app_id: cfg!(target_os = "linux")
+            .then(|| crate::system::flatpak().unwrap_or_else(|| chat_core::APP_ID.to_owned())),
         ..options
     }
 }

@@ -105,6 +105,9 @@ an old version of either:
 
     ./scripts/bundle-linux.sh
 
+With `flatpak` after its name it builds `target/hubbub-<version>-x86_64.flatpak`, for any
+Linux that has Flatpak.
+
 The version is the one in `Cargo.toml`, and for macOS also in `scripts/bundle-macos.sh`.
 
 Hubbub looks for newer versions among this repository's releases. On Windows it can install

@@ -18,6 +18,12 @@ impl Naps {
     }
 }
 
+/// The app's name inside a Flatpak, which is also its launcher's, or `None` outside one.
+pub fn flatpak() -> Option<String> {
+    let inside = cfg!(target_os = "linux") && std::path::Path::new("/.flatpak-info").exists();
+    inside.then(|| std::env::var("FLATPAK_ID").ok()).flatten()
+}
+
 /// Such as "Windows 10.0.26100" (which is Windows 11) or "macOS 15.2".
 pub fn name() -> String {
     let version = version().unwrap_or_default();
@@ -64,7 +70,7 @@ fn version() -> Option<String> {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn version() -> Option<String> {
-    None
+    flatpak().map(|_| "(Flatpak)".to_owned())
 }
 
 #[cfg(test)]
