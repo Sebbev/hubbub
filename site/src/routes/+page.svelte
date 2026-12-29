@@ -128,6 +128,10 @@
 						<a href="#get" onclick={() => track('get-it', { from: 'more' })}>More downloads</a>
 						<a class="windows" href="#get">Windows warns you?</a>
 					</p>
+					<p class="phone">
+						Also <a href="#get" onclick={() => track('get-it', { from: 'phone' })}>on iPhone</a>, as
+						an early test.
+					</p>
 				{/if}
 			</div>
 		</div>
@@ -292,6 +296,14 @@
 	/* Room for a finger. */
 	.more a {
 		padding-block: 0.65rem;
+	}
+	.intro .phone {
+		margin-top: 0.3rem;
+		font-size: 1rem;
+	}
+	/* The button already says it there. */
+	:global([data-system='iphone']) .phone {
+		display: none;
 	}
 	.windows,
 	.mac,
