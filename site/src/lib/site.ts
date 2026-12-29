@@ -41,6 +41,7 @@ export const pages = [
 	{ path: '/twitch-mod-commands/', name: 'Twitch mod commands' },
 	{ path: '/twitch-moderation-shortcuts/', name: 'Moderation shortcuts' },
 	{ path: '/chatterino-alternative/', name: 'Hubbub, Chatterino and Chatty' },
+	{ path: '/twitch-chat-iphone/', name: 'Twitch chat on iPhone' },
 	{ path: '/support/', name: 'Support' },
 	{ path: '/privacy/', name: 'Privacy' }
 ];
