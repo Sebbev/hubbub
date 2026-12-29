@@ -97,6 +97,9 @@
 		This is an early test version, for iOS 26 or newer. You install it with TestFlight, Apple's own
 		app for trying apps early, and new versions come through it too.
 	</p>
+	<p>
+		<a href="/twitch-chat-iphone/">See what the iPhone version can do</a>, and what it can't yet.
+	</p>
 
 	<h2>Something not working?</h2>
 	<p><a href="/support/">Write to us</a>, and say which system you have.</p>
