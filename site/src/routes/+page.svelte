@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ChatDemo from '#lib/ChatDemo.svelte';
 	import Seo from '#lib/Seo.svelte';
-	import { downloads, systems, version } from '#lib/site.js';
+	import { downloads, iphone, systems, version } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
 	const asked = [
@@ -46,6 +46,12 @@
 			'#e8b24c',
 			"it's very dark in here",
 			'There is a light theme. There are also three dark ones, and you can make your own.'
+		],
+		[
+			'commuter_kim',
+			'#e070d8',
+			'is there a phone app?',
+			'There is an early test version for iPhone, and anyone can try it. The link is under Get Hubbub, below. There is none for Android.'
 		],
 		[
 			'TurboToast',
@@ -104,6 +110,18 @@
 								/>
 							</svg>
 							<span>Download Hubbub <small>{version} for Mac with Apple chip</small></span>
+						</a>
+						<a
+							class="button iphone"
+							href={iphone}
+							onclick={() => track('download', { system: 'iphone', from: 'intro' })}
+						>
+							<svg viewBox="0 0 24 24" aria-hidden="true">
+								<path
+									d="M8 1h8a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3zm-.5 4v13h9V5zM10.5 19.7V21h3v-1.3z"
+								/>
+							</svg>
+							<span>Try it on iPhone <small>Test version, needs iOS 26</small></span>
 						</a>
 					</div>
 					<p class="more">
@@ -277,11 +295,13 @@
 	}
 	.windows,
 	.mac,
+	.iphone,
 	:global([data-system]) .any {
 		visibility: hidden;
 	}
 	:global([data-system='windows']) .windows,
-	:global([data-system='mac']) .mac {
+	:global([data-system='mac']) .mac,
+	:global([data-system='iphone']) .iphone {
 		visibility: visible;
 	}
 	.measured {

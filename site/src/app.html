@@ -13,6 +13,7 @@
 					document.documentElement.dataset.system = 'windows';
 				else if (/Macintosh/.test(userAgent) && maxTouchPoints < 2)
 					document.documentElement.dataset.system = 'mac';
+				else if (/iPhone/.test(userAgent)) document.documentElement.dataset.system = 'iphone';
 			}
 		</script>
 		%sveltekit.head%
