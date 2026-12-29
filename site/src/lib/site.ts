@@ -45,6 +45,12 @@ export const linux = [
 	}
 ];
 
+/** For the Linux systems that aren't in the list above. */
+export const flatpak = {
+	file: 'https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.flatpak',
+	install: 'flatpak install --user ./hubbub.flatpak'
+};
+
 /** Where anyone can join the test of the iPhone app. */
 export const iphone = 'https://testflight.apple.com/join/F5eeq5XJ';
 

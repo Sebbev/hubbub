@@ -15,7 +15,7 @@ version=${TAG#v}
 
 # The website links to these names in the newest release.
 missing=()
-for name in HubbubSetup.exe Hubbub.dmg hubbub.rpm hubbub.deb; do
+for name in HubbubSetup.exe Hubbub.dmg hubbub.rpm hubbub.deb hubbub.flatpak; do
 	grep -qxF "$name" <<<"$FILES" || missing+=("$name")
 done
 ((${#missing[@]} == 0)) || fail "Release $TAG lacks ${missing[*]}, so that download fails on the website. Add it, then run this again"

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ChatDemo from '#lib/ChatDemo.svelte';
 	import Seo from '#lib/Seo.svelte';
-	import { downloads, guide, iphone, version } from '#lib/site.js';
+	import { downloads, iphone, version } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
 	// Name, color, question, answer, and a link after it when there is more to read.
@@ -59,8 +59,8 @@
 			'tux_tilda',
 			'#7c9cff',
 			'does it run on Linux?',
-			'Yes, there are downloads for Fedora and Ubuntu. On Arch, openSUSE and others you have to build it yourself.',
-			['Read the guide', guide]
+			'Yes, there are downloads for Fedora and Ubuntu. For other systems there is a Flatpak, so far only tried on Fedora, or you can build it yourself.',
+			['See the Linux downloads', '/download/#linux']
 		],
 		[
 			'commuter_kim',

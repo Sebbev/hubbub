@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Article from '#lib/Article.svelte';
 	import Seo from '#lib/Seo.svelte';
-	import { code, downloads, guide, iphone, linux, version } from '#lib/site.js';
+	import { code, downloads, flatpak, guide, iphone, linux, version } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
 	const count = (system: string) => track('download', { system, from: 'download' });
@@ -62,7 +62,10 @@
 	</p>
 
 	<h2 id="linux">Linux</h2>
-	<p>There are downloads for Fedora and Ubuntu, on 64-bit Intel and AMD computers.</p>
+	<p>
+		There are downloads for Fedora and Ubuntu, and a Flatpak for other systems. All of them need a
+		64-bit Intel or AMD computer.
+	</p>
 	{#each linux as { id, name, versions, file, install, note } (id)}
 		<h3>{name} {versions}</h3>
 		<p>
@@ -72,6 +75,23 @@
 		<pre><code>{install}</code></pre>
 		<p>{note}</p>
 	{/each}
+	<h3>Arch, openSUSE and other Linux systems</h3>
+	<p>
+		<a class="button" href={flatpak.file} onclick={() => count('flatpak')}>Download the Flatpak</a>
+	</p>
+	<p>Your system needs Flatpak. Open a terminal in the folder you downloaded it to, and run:</p>
+	<pre><code>{flatpak.install}</code></pre>
+	<p>The first time, it may also download what Hubbub needs to run, so it can take a while.</p>
+	<p>
+		So far we have only tried it on Fedora 45, so <a href="/support/">tell us</a> how it goes on yours.
+		Streamer mode can't see when OBS runs in this version, so you turn it on yourself.
+	</p>
+	<p>
+		You can also build Hubbub from the code. There is a
+		<a href={guide} onclick={() => track('github', { from: 'build' })}>
+			guide for building it on Arch, openSUSE and others
+		</a>.
+	</p>
 	<h3>New versions on Linux</h3>
 	<p>
 		Hubbub tells you when there is a new version. Delete the old file, and download the new one from
@@ -81,13 +101,6 @@
 		Quit Hubbub, also from its tray icon, and then install the new version the same way. If it is
 		still running, you keep using the old one until you quit it and start it again. Your settings
 		and chat logs are kept.
-	</p>
-	<h3>Arch, openSUSE and other Linux systems</h3>
-	<p>
-		There is no download for these, but you can build Hubbub yourself. There is a
-		<a href={guide} onclick={() => track('github', { from: 'build' })}>
-			guide for building it on Arch, openSUSE and others
-		</a>.
 	</p>
 
 	<h2 id="iphone">iPhone</h2>
