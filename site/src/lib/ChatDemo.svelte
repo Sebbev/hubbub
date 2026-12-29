@@ -141,6 +141,15 @@
 		return () => cancelAnimationFrame(frame);
 	});
 
+	const CALM = 4;
+	const BUSY = 200;
+	function hurry() {
+		rate = rate === BUSY ? CALM : BUSY;
+		track('demo-speed', { rate });
+		// Start a paused chat too, but not for someone who wants things to stay still.
+		if (!matchMedia('(prefers-reduced-motion: reduce)').matches) playing = true;
+	}
+
 	/** Adds a line to the first chat, the one with a box to write in. */
 	function say(message: Line) {
 		add(channels.map((_, i) => (i === 0 ? [message] : [])));
@@ -195,8 +204,11 @@
 	</div>
 
 	<div class="controls">
-		<button type="button" class="play" onclick={() => (playing = !playing)}>
+		<button type="button" class="pill play" onclick={() => (playing = !playing)}>
 			{playing ? 'Pause' : 'Play'}
+		</button>
+		<button type="button" class="pill" onclick={hurry}>
+			{rate === BUSY ? `Back to ${CALM}/s` : `Try ${BUSY}/s`}
 		</button>
 		<label class="rate">
 			<span><output>{rate}</output> {rate === 1 ? 'message' : 'messages'} a second</span>
@@ -323,6 +335,8 @@
 	}
 	.play {
 		min-width: 5.5rem;
+	}
+	.pill {
 		padding: 0.5rem 1rem;
 		border: 2px solid var(--ink);
 		border-radius: 2rem;
@@ -332,7 +346,7 @@
 		font-weight: 600;
 		cursor: pointer;
 	}
-	.play:hover {
+	.pill:hover {
 		background: var(--ink);
 		color: var(--mint);
 	}

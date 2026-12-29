@@ -4,7 +4,8 @@
 	import { downloads, iphone, version } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
-	const asked = [
+	// Name, color, question, answer, and a link after it when there is more to read.
+	const asked: [string, string, string, string, [string, string]?][] = [
 		[
 			'pixel_pia',
 			'#c3a6ff',
@@ -46,6 +47,13 @@
 			'#e8b24c',
 			"it's very dark in here",
 			'There is a light theme. There are also three dark ones, and you can make your own.'
+		],
+		[
+			'ByteBard',
+			'#ff8a5c',
+			'why not Chatterino?',
+			'Chatterino is good too. It has been around since 2016, and it has plugins and detailed filters, which Hubbub does not. Hubbub plays the stream in the app, searches your old chats, and has one queue for AutoMod and unban requests.',
+			['See them compared', '/chatterino-alternative/']
 		],
 		[
 			'tux_tilda',
@@ -143,6 +151,12 @@
 						<span>Try it on iPhone <small>Test version, needs iOS 26</small></span>
 					</a>
 				</div>
+				<p class="terms">
+					<!-- The iPhone app is free to test, but its code isn't public. -->
+					<span class="computer">Free and open source.</span>
+					<span class="phone">Free to test.</span>
+					You can read without an account, and you sign in on Twitch's own page.
+				</p>
 				<p class="more">
 					<a href="/download/" onclick={() => track('get-it', { from: 'more' })}>
 						Other systems and install help
@@ -150,12 +164,14 @@
 				</p>
 			</div>
 		</div>
+		<p class="light">
+			At <b>200 messages a second</b>, Hubbub used about <b>2% of one processor core</b> and
+			<b>92 MB of memory</b> on the Windows PC we tested.
+		</p>
 		<ChatDemo />
 		<p class="measured">
-			This is a small imitation of the app, with made-up people. The real one used about 2% of one
-			processor core and 92 MB of memory at 200 messages a second on the Windows PC we tested. It
-			stays light because it's a program of its own, written in Rust with GPUI, and not a web page
-			in a window.
+			This is a small imitation of the app, with made-up people. The real one stays light because
+			it's a program of its own, written in Rust with GPUI, and not a web page in a window.
 		</p>
 	</section>
 
@@ -246,10 +262,14 @@
 	<section id="questions" class="ask">
 		<h2>Ask chat</h2>
 		<dl>
-			{#each asked as [name, color, question, answer] (name)}
+			{#each asked as [name, color, question, answer, more] (name)}
 				<div>
 					<dt><b style:color>{name}:</b> {question}</dt>
-					<dd><b>hubbub:</b> {answer}</dd>
+					<dd>
+						<b>hubbub:</b>
+						{answer}
+						{#if more}<a href={more[1]}>{more[0]}</a>.{/if}
+					</dd>
 				</div>
 			{/each}
 		</dl>
@@ -301,8 +321,19 @@
 		font-size: 0.85rem;
 		font-weight: 400;
 	}
+	.intro .terms {
+		margin-top: 0.9rem;
+		font-size: 1rem;
+	}
+	.phone,
+	:global([data-system='iphone']) .computer {
+		display: none;
+	}
+	:global([data-system='iphone']) .phone {
+		display: inline;
+	}
 	.intro .more {
-		margin-top: 0.3rem;
+		margin-top: 0;
 		font-size: 1rem;
 	}
 	/* Room for a finger. */
@@ -322,6 +353,12 @@
 	:global([data-system='linux']) .linux,
 	:global([data-system='iphone']) .iphone {
 		visibility: visible;
+	}
+	.light {
+		margin-bottom: 1.1rem;
+	}
+	.light b {
+		font-weight: 600;
 	}
 	.measured {
 		max-width: 44rem;
