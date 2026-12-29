@@ -89,6 +89,7 @@ mod tests {
             title: String::new(),
             game: String::new(),
             viewers: 1,
+            since: String::new(),
             preview: "https://x/ann-{width}x{height}.jpg".into(),
         };
         let picture = || {

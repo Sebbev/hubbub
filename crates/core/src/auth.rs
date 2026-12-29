@@ -394,6 +394,15 @@ impl Session {
         Ok(tokens.access.clone())
     }
 
+    /// Tells Twitch that the sign-in is over, so that nobody can use its token any more.
+    pub async fn revoke(&self) -> Result<()> {
+        let token = self.access_token().await;
+        let form = [("client_id", self.client_id.as_str()), ("token", token.as_str())];
+        let request = self.http.post(format!("{}/revoke", self.ends.id)).form(&form);
+        request.send().await?.error_for_status()?;
+        Ok(())
+    }
+
     /// Twitch requires apps to check their token every hour.
     pub async fn check(&self) -> Result<()> {
         let token = self.access_token().await;

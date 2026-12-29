@@ -56,6 +56,9 @@ pub enum Command {
     },
     SignIn(Tools),
     CancelSignIn,
+    /// Tries the saved sign-in again if it didn't work before, such as when the app
+    /// was started without a network.
+    ResumeSignIn,
     SignOut,
     LoadLive(LiveList),
     /// Asks which of these channels are live.
@@ -256,6 +259,7 @@ impl Engine {
         ends: Endpoints,
         store: Arc<dyn TokenStore>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
+        #[cfg(not(target_os = "ios"))]
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -447,7 +451,19 @@ impl State {
                 self.stop_resuming();
                 self.sign_in.take().inspect(JoinHandle::abort);
             }
-            Command::SignOut => self.sign_out(None),
+            Command::ResumeSignIn => {
+                if self.helix.is_none() && self.sign_in.is_none() {
+                    self.resume_session();
+                }
+            }
+            Command::SignOut => {
+                if let Some(helix) = self.helix.take() {
+                    // Without a connection the token stays valid until it runs out, but
+                    // the user is signed out here either way.
+                    tokio::spawn(async move { helix.session.revoke().await.ok() });
+                }
+                self.sign_out(None);
+            }
             Command::LoadLive(list) => {
                 if let Some(helix) = self.helix.clone() {
                     let events = self.events.clone();

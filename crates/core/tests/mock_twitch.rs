@@ -33,7 +33,11 @@ type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
 /// Answers the few API calls the app makes. Only the token "good" is valid.
 async fn http_mock(seen: Seen) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    http_mock_at("127.0.0.1:0", seen).await
+}
+
+async fn http_mock_at(address: &str, seen: Seen) -> String {
+    let listener = TcpListener::bind(address).await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
@@ -95,6 +99,9 @@ fn answer(call: &str, body: &str, authorized: bool) -> (u16, Value) {
         let ok = body.contains("refresh_token=once") || body.contains("code=the-code");
         let tokens = json!({"access_token": "good", "refresh_token": "next"});
         return if ok { (200, tokens) } else { (400, json!({"message": "Invalid refresh token"})) };
+    }
+    if call.starts_with("POST /oauth2/revoke") {
+        return (200, json!({}));
     }
     if call.contains("/public/") {
         let title = match (call.ends_with("/global"), call.ends_with("/channel?id=77")) {
@@ -593,6 +600,7 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
                     Event::Clipped { url, .. } => assert_eq!(url, "https://clips.twitch.tv/x/edit"),
                     Event::OnAir { asked, streams } => {
                         assert_eq!((asked.len(), streams[0].login.as_str()), (2, "ann"));
+                        assert_eq!(streams[0].since, "2026-01-02T03:04:05Z");
                     }
                     Event::Whispered { to, .. } => assert_eq!(to, "Eve"),
                     Event::Failed { text, .. } => {
@@ -628,12 +636,17 @@ fn the_engine_reads_sends_moderates_and_reconnects() {
             matches!(e, Event::Failed { text, .. } if text == "Sign in to do that").then_some(())
         })
         .await;
+        // Goes on by itself after the sign-out.
+        while !seen.lock().unwrap().iter().any(|(c, _)| c.contains("/oauth2/revoke")) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     });
 
     let seen = seen.lock().unwrap().clone();
     let body = |call: &str| {
         &seen.iter().find(|(c, _)| c.contains(call)).unwrap_or_else(|| panic!("no {call}")).1
     };
+    assert!(body("POST /oauth2/revoke").as_str().unwrap().ends_with("&token=good"));
     let sent = body("POST /helix/chat/messages");
     assert_eq!((&sent["broadcaster_id"], &sent["sender_id"]), (&json!("77"), &json!("1")));
     assert_eq!(sent["reply_parent_message_id"], "m1");
@@ -778,8 +791,45 @@ fn badges_have_pictures_without_signing_in() {
     std::fs::remove_dir_all(home).ok();
 }
 
+#[test]
+fn a_saved_sign_in_can_be_tried_again() {
+    let outside = tokio::runtime::Runtime::new().unwrap();
+    // Nothing answers there yet, as without a network.
+    let address = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let home = temp("resume");
+    let nowhere = "ws://127.0.0.1:1".to_owned();
+    let ends = Endpoints {
+        irc: nowhere.clone(),
+        eventsub: nowhere,
+        helix: format!("http://{address}/helix"),
+        id: format!("http://{address}/oauth2"),
+        public_badges: format!("http://{address}/public"),
+        ..Default::default()
+    };
+    let saved = Tokens { access: "good".into(), refresh: "once".into() };
+    let store = Arc::new(InMemory::with(saved.clone()));
+    let (engine, mut rx) =
+        Engine::start(Paths::under(&home), Settings::default(), ends, store.clone()).unwrap();
+    outside.block_on(async {
+        let failed = |e| matches!(e, Event::SignedOut { reason: Some(_) }).then_some(());
+        until(&mut rx, failed).await;
+        assert_eq!(store.load(), Some(saved));
+
+        http_mock_at(&address.to_string(), Seen::default()).await;
+        engine.send(Command::ResumeSignIn);
+        let signed_in = |e| match e {
+            Event::SignedIn(account) => Some(account.login),
+            _ => None,
+        };
+        assert_eq!(until(&mut rx, signed_in).await, "me");
+    });
+    drop(engine);
+    std::fs::remove_dir_all(home).ok();
+}
+
 #[tokio::test]
 async fn sign_in_only_accepts_the_answer_to_its_own_request() {
+    #[cfg(not(target_os = "ios"))]
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let seen = Seen::default();
     let base = http_mock(seen.clone()).await;

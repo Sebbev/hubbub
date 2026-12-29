@@ -1141,6 +1141,7 @@ fn live(login: &str, game: &str) -> Stream {
         game,
         title: String::new(),
         viewers: 5,
+        since: String::new(),
         preview: "p".into(),
     }
 }
