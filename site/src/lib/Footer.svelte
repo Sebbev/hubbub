@@ -1,9 +1,9 @@
 <script lang="ts">
 	import logo from '#lib/assets/favicon.svg';
-	import { code, downloads, fedoraInstall, fedoraVersions, iphone, pages } from '#lib/site.js';
+	import { code, downloads, iphone, linux, pages } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
-	const out = downloads.windows || downloads.mac || downloads.fedora;
+	const out = downloads.windows || downloads.mac;
 </script>
 
 <div class="field">
@@ -42,23 +42,26 @@
 							<p>It doesn't run on Intel Macs.</p>
 						</div>
 					{/if}
-					{#if downloads.fedora}
+					<h3>Linux</h3>
+					{#each linux as { id, name, versions, file, install } (id)}
 						<div>
-							<a
-								class="button"
-								href={downloads.fedora}
-								onclick={() => track('download', { system: 'fedora' })}
-							>
-								Download for Fedora
+							<a class="button" href={file} onclick={() => track('download', { system: id })}>
+								Download for {name}
 							</a>
-							<p>For Fedora {fedoraVersions}, on 64-bit Intel and AMD computers.</p>
+							<p>For {name} {versions}, on 64-bit Intel and AMD computers.</p>
 							<p>
 								Open a terminal in the folder you downloaded it to, and run
-								<code>{fedoraInstall}</code>
+								<code>{install}</code>
 							</p>
-							<p>Hubbub tells you when there is a new version. Install that one the same way.</p>
 						</div>
-					{/if}
+					{/each}
+					<p class="note">
+						Hubbub tells you when there is a new version. Install that one the same way. On other
+						Linux systems you
+						<a href="{code}#run" onclick={() => track('github', { from: 'build' })}>
+							build it from the code
+						</a>.
+					</p>
 					<div>
 						<a class="button" href={iphone} onclick={() => track('download', { system: 'iphone' })}>
 							Try it on iPhone
@@ -67,12 +70,6 @@
 						<p>You install it with TestFlight, Apple's own app for trying apps early.</p>
 					</div>
 				</div>
-				<p>
-					On other Linux systems you
-					<a href="{code}#run" onclick={() => track('github', { from: 'build' })}>
-						build it from the code
-					</a>.
-				</p>
 			{:else}
 				<h2>Almost ready</h2>
 				<p>Hubbub isn't out yet. The downloads will be right here.</p>
@@ -124,6 +121,17 @@
 
 	.downloads p + p {
 		margin-top: 0.4rem;
+	}
+
+	.downloads h3 {
+		grid-column: 1 / -1;
+		margin-bottom: -0.9rem;
+		font-size: 1.5rem;
+	}
+	.downloads .note {
+		grid-column: 1 / -1;
+		max-width: 42rem;
+		margin-top: 0;
 	}
 
 	code {

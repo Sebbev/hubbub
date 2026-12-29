@@ -15,7 +15,7 @@
 					document.documentElement.dataset.system = 'mac';
 				// Not ARM, and not Android, which can say it is this too but always has a touch screen.
 				else if (/X11;.*Linux x86_64/.test(userAgent) && maxTouchPoints < 2)
-					document.documentElement.dataset.system = 'fedora';
+					document.documentElement.dataset.system = 'linux';
 				else if (/iPhone/.test(userAgent)) document.documentElement.dataset.system = 'iphone';
 			}
 		</script>

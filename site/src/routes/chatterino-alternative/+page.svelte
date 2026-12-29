@@ -8,7 +8,7 @@
 	const rows = [
 		[
 			'Runs on',
-			'Windows, Mac with an Apple chip, and Fedora Linux',
+			'Windows, Mac with an Apple chip, Fedora and Ubuntu',
 			'Windows, Mac, Linux and FreeBSD',
 			'Windows, Mac and Linux, with Java'
 		],
@@ -29,7 +29,7 @@
 		['List of live channels', 'Yes, everyone you follow, with pictures', 'Yes', 'Yes'],
 		[
 			'Watch the stream in the app',
-			'Yes, beside the chats. On Fedora, in its own window',
+			'Yes, beside the chats. On Linux, in its own window',
 			'Opens your browser or another player',
 			'Opens your browser or another player'
 		],
@@ -91,7 +91,7 @@
 
 	<h2>Pick Chatterino if</h2>
 	<ul>
-		<li>you use another Linux than Fedora, or a Mac with an Intel chip,</li>
+		<li>you use another Linux than Fedora or Ubuntu, or a Mac with an Intel chip,</li>
 		<li>you want plugins, or detailed rules for which messages to show,</li>
 		<li>
 			you want to adjust nearly everything, down to the moderating buttons beside each message,
@@ -105,7 +105,10 @@
 	<h2>Pick Chatty if</h2>
 	<ul>
 		<li>you want detailed rules for what to highlight,</li>
-		<li>you moderate and want to pick messages with the keyboard on another Linux than Fedora.</li>
+		<li>
+			you moderate and want to pick messages with the keyboard on another Linux than Fedora or
+			Ubuntu.
+		</li>
 	</ul>
 
 	<h2>Pick Hubbub if</h2>

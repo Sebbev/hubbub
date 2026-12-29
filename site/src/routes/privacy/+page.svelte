@@ -15,7 +15,7 @@
 		Twitch directly.
 	</p>
 	<p>
-		The next two parts are about Hubbub for Windows, Mac and Fedora. The iPhone test version differs
+		The next two parts are about Hubbub for Windows, Mac and Linux. The iPhone test version differs
 		in some ways, and has <a href="#iphone">a part of its own</a>.
 	</p>
 

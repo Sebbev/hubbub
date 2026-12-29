@@ -19,24 +19,31 @@ export const version = '0.6.0';
 export const downloads: {
 	windows: string | null;
 	mac: string | null;
-	fedora: string | null;
 } = {
 	windows: 'https://github.com/Sebbev/hubbub/releases/latest/download/HubbubSetup.exe',
-	mac: 'https://github.com/Sebbev/hubbub/releases/latest/download/Hubbub.dmg',
-	fedora: 'https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.rpm'
+	mac: 'https://github.com/Sebbev/hubbub/releases/latest/download/Hubbub.dmg'
 };
 
-/** The versions of Fedora it was tested on. */
-export const fedoraVersions = '44 and 45';
-
-/** How to install the Fedora download, from the folder it is in. */
-export const fedoraInstall = 'sudo dnf install ./hubbub.rpm';
+/** The Linux systems with a download, the versions it was tested on, and how to install it. */
+export const linux = [
+	{
+		id: 'fedora',
+		name: 'Fedora',
+		versions: '44 and 45',
+		file: 'https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.rpm',
+		install: 'sudo dnf install ./hubbub.rpm'
+	},
+	{
+		id: 'ubuntu',
+		name: 'Ubuntu',
+		versions: '24.04 and newer',
+		file: 'https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.deb',
+		install: 'sudo apt install ./hubbub.deb'
+	}
+];
 
 /** Where anyone can join the test of the iPhone app. */
 export const iphone = 'https://testflight.apple.com/join/F5eeq5XJ';
-
-/** What it can be downloaded for, as the texts put it. */
-export const systems = 'Windows, Mac and Fedora Linux';
 
 /** Every page, for the sitemap and the links at the bottom. */
 export const pages = [

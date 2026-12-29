@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ChatDemo from '#lib/ChatDemo.svelte';
 	import Seo from '#lib/Seo.svelte';
-	import { downloads, fedoraVersions, iphone, systems, version } from '#lib/site.js';
+	import { downloads, iphone, linux, version } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
 	const asked = [
@@ -15,7 +15,7 @@
 			'MrBiscuit',
 			'#e8b24c',
 			'can I watch the stream in it too',
-			'Yes, if you want to. It plays beside your chats, with the chat on the left or the right, or in a window of its own on Windows. On Fedora it always has its own window. Sign in to the player and your Turbo and subs count.'
+			'Yes, if you want to. It plays beside your chats, with the chat on the left or the right, or in a window of its own on Windows. On Linux it always has its own window. Sign in to the player and your Turbo and subs count.'
 		],
 		[
 			'sannaplays',
@@ -51,7 +51,7 @@
 			'tux_tilda',
 			'#7c9cff',
 			'does it run on Linux?',
-			'On Fedora, yes, and there is a download for it. On other Linux systems you have to build it from the code.'
+			'Yes, there are downloads for Fedora and Ubuntu. On other Linux systems you have to build it from the code.'
 		],
 		[
 			'commuter_kim',
@@ -69,8 +69,8 @@
 </script>
 
 <Seo
-	title="Hubbub: a Twitch chat app for {systems}"
-	description="Keep many Twitch chats side by side, catch every mention and moderate from the keyboard. A chat app for {systems}, with 7TV, BTTV and FFZ."
+	title="Hubbub: a Twitch chat app for Windows, Mac and Linux"
+	description="Keep many Twitch chats side by side, catch every mention and moderate from the keyboard. For Windows, Mac and Linux (Fedora and Ubuntu), with 7TV, BTTV and FFZ."
 	app
 />
 
@@ -80,18 +80,18 @@
 			<h1>All your Twitch chats, side by side</h1>
 			<div>
 				<p>
-					Hubbub is a chat app for {systems}. Open as many channels as you like and it keeps up,
-					even when everyone talks at once. Turn chat up and see.
+					Hubbub is a chat app for Windows, Mac and Linux (Fedora and Ubuntu). Open as many channels
+					as you like and it keeps up, even when everyone talks at once. Turn chat up and see.
 				</p>
 				<p>Use it as just a chat, or open the stream beside it when you want to.</p>
-				{#if downloads.windows && downloads.mac && downloads.fedora}
+				{#if downloads.windows && downloads.mac}
 					<!-- One of these shows. The script in app.html picks which. -->
 					<div class="offers">
 						<a class="button any" href="#get" onclick={() => track('get-it', { from: 'intro' })}>
 							<svg viewBox="0 0 24 24" aria-hidden="true">
 								<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
 							</svg>
-							<span>Download Hubbub <small>{version} for Windows, Mac and Fedora</small></span>
+							<span>Download Hubbub <small>{version} for Windows, Mac and Linux</small></span>
 						</a>
 						<a
 							class="button windows"
@@ -117,16 +117,20 @@
 							</svg>
 							<span>Download Hubbub <small>{version} for Mac with Apple chip</small></span>
 						</a>
-						<a
-							class="button fedora"
-							href={downloads.fedora}
-							onclick={() => track('download', { system: 'fedora', from: 'intro' })}
-						>
-							<svg viewBox="0 0 24 24" aria-hidden="true">
-								<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
-							</svg>
-							<span>Download Hubbub <small>{version} for Fedora {fedoraVersions}</small></span>
-						</a>
+						<div class="linux">
+							{#each linux as { id, name, file } (id)}
+								<a
+									class="button"
+									href={file}
+									onclick={() => track('download', { system: id, from: 'intro' })}
+								>
+									<svg viewBox="0 0 24 24" aria-hidden="true">
+										<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
+									</svg>
+									<span>{name} <small>Download {version}</small></span>
+								</a>
+							{/each}
+						</div>
 						<a
 							class="button iphone"
 							href={iphone}
@@ -144,7 +148,7 @@
 						<a href="#get" onclick={() => track('get-it', { from: 'more' })}>More downloads</a>
 						<span class="help">
 							<a class="windows" href="#get">Windows warns you?</a>
-							<a class="fedora" href="#get">How to install it</a>
+							<a class="linux" href="#get">How to install it</a>
 						</span>
 					</p>
 					<p class="phone">
@@ -295,6 +299,19 @@
 		font-size: 1.12rem;
 		line-height: 1.3;
 	}
+	/* Takes no room elsewhere, since the two may end up below each other. */
+	.offers .linux {
+		display: none;
+		flex-wrap: wrap;
+		grid-area: 1 / 1;
+		gap: 0.6rem;
+	}
+	:global([data-system='linux']) .offers .linux {
+		display: flex;
+	}
+	.linux .button {
+		padding-inline: 1.2rem;
+	}
 	.offers svg {
 		flex: none;
 		width: 1.7rem;
@@ -333,14 +350,14 @@
 	}
 	.windows,
 	.mac,
-	.fedora,
+	.linux,
 	.iphone,
 	:global([data-system]) .any {
 		visibility: hidden;
 	}
 	:global([data-system='windows']) .windows,
 	:global([data-system='mac']) .mac,
-	:global([data-system='fedora']) .fedora,
+	:global([data-system='linux']) .linux,
 	:global([data-system='iphone']) .iphone {
 		visibility: visible;
 	}

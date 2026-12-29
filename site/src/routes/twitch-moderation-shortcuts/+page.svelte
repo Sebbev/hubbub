@@ -92,7 +92,7 @@
 		<table>
 			<thead>
 				<tr>
-					<th scope="col">Action</th><th scope="col">Windows and Fedora</th><th scope="col">Mac</th>
+					<th scope="col">Action</th><th scope="col">Windows and Linux</th><th scope="col">Mac</th>
 				</tr>
 			</thead>
 			<tbody>
