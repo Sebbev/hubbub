@@ -4,7 +4,7 @@
 #   Ubuntu: target/hubbub_<version>_amd64.deb
 # It works on the version it was built on and newer ones, so build it on the oldest
 # that should have it, for example in a container.
-# Needs what the README lists, and on Fedora: sudo dnf install rpm-build
+# Needs what BUILD-LINUX.md lists, and on Fedora: sudo dnf install rpm-build
 # Also cargo-about, for the list of licenses:
 #   cargo install --locked --features cli cargo-about
 set -euo pipefail
