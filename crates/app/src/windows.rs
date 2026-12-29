@@ -58,13 +58,13 @@ fn put(options: &mut WindowOptions, corner: Point<Pixels>, near: Point<Pixels>, 
     }
 }
 
-/// Brings the main window forward, opening it if needed.
 /// Whether the app stays when the main window closes; `None` until the user has chosen.
 pub fn keeps_running(cx: &App) -> Option<bool> {
     let chosen = Hub::global(cx).read(cx).settings.keep_running_in_background;
     if tray::EXISTS { chosen } else { Some(false) }
 }
 
+/// Brings the main window forward, opening it if needed.
 pub fn open_main(cx: &mut App) {
     let hub = Hub::global(cx);
     cx.activate(true);
