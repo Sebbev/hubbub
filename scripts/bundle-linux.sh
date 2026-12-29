@@ -1,0 +1,59 @@
+#!/bin/bash
+# Builds a package for the kind of Linux it runs on:
+#   Fedora: target/hubbub-<version>-1.x86_64.rpm
+#   Ubuntu: target/hubbub_<version>_amd64.deb
+# It works on the version it was built on and newer ones, so build it on the oldest
+# that should have it, for example in a container.
+# Needs what the README lists, and on Fedora: sudo dnf install rpm-build
+# Also cargo-about, for the list of licenses:
+#   cargo install --locked --features cli cargo-about
+set -euo pipefail
+cd "$(dirname "$0")/.."
+repo=$PWD
+mkdir -p target
+# Fails if a library has a license that about.toml doesn't accept.
+cargo about generate --locked --fail --workspace --target x86_64-unknown-linux-gnu \
+  about.hbs -o target/LICENSES-OTHERS.txt
+cargo run --locked -p chat_core --example licenses -- target/LICENSES-OTHERS.txt
+
+# Messages about crashes name source files, and with them the folders, and so the
+# name, of whoever builds. The last one that fits is used.
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+flags=()
+for folder in "$HOME=home" "$cargo_home=cargo" "$repo=hubbub"; do
+  flags+=("--remap-path-prefix=$folder")
+  CFLAGS="${CFLAGS:-} -ffile-prefix-map=$folder"
+done
+export CFLAGS
+CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f'; echo "${flags[*]}") \
+  cargo build --locked --release -p app -p player
+
+private=(-e "$cargo_home/" -e "$repo/")
+# In a container this names nobody, and "accessible/root/" is in the app itself.
+if [[ $HOME != /root ]]; then private+=(-e "$HOME/"); fi
+rm -rf target/rpm
+mkdir -p target/rpm
+for program in hubbub player; do
+  # Leaves out the notes for debuggers. The names of functions stay, so reports about
+  # crashes can still be read.
+  strip -S -o "target/rpm/$program" "target/release/$program"
+  if grep -qF "${private[@]}" "target/rpm/$program"; then
+    echo "$program contains the path of your own folder" >&2
+    exit 1
+  fi
+done
+
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+if command -v dpkg-deb >/dev/null; then
+  package=hubbub_${version}_amd64.deb
+  scripts/deb.sh "$version" "target/$package"
+else
+  package=hubbub-$version-1.x86_64.rpm
+  # The package would otherwise name the computer it was built on.
+  rpmbuild -bb --quiet --define "_topdir $repo/target/rpm" --define "_buildhost localhost" \
+    --define "repo $repo" --define "version $version" scripts/hubbub.spec
+  mv "target/rpm/RPMS/x86_64/$package" "target/$package"
+fi
+# The same file under a name that stays, for links to the newest version.
+cp "target/$package" "target/hubbub.${package##*.}"
+echo "Built target/$package"
