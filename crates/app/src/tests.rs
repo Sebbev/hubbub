@@ -639,7 +639,7 @@ fn chats_keep_running_with_the_window_closed(cx: &mut TestAppContext) {
     assert_eq!(cx.cx.update(|cx| cx.windows().len()), 1, "and it opens again");
 }
 
-/// There is no tray icon to get the window back with. The button in the title bar
+/// Many desktops have no tray to get the window back with. The button in the title bar
 /// is drawn by the app here, and closes the window without the system asking.
 #[cfg(target_os = "linux")]
 #[gpui::test]
@@ -665,16 +665,34 @@ fn never_runs_without_a_window_on_linux(cx: &mut TestAppContext) {
         app.hub.update(app.cx, |hub, cx| {
             hub.change(cx, |s| s.keep_running_in_background = chosen);
         });
-        assert_eq!(app.cx.update(|_, cx| crate::windows::keeps_running(cx)), Some(false));
+        let keeps = |app: &mut App| app.cx.update(|_, cx| crate::windows::keeps_running(cx));
+        assert_eq!(keeps(&mut app), Some(false));
+        app.hub.update(app.cx, |hub, _| hub.tray = true);
+        assert_eq!(keeps(&mut app), chosen, "a tray icon brings it back");
+        app.hub.update(app.cx, |hub, _| hub.tray = false);
     }
     let main = app.cx.update(|window, _| window.window_handle());
     app.cx.simulate_window_decorations_change(main, ours);
     app.draw();
-    let App { cx, view, .. } = app;
+    let App { cx, hub, view, .. } = app;
     drop(view);
     cx.simulate_click(point(px(1200. - 17.), px(17.)), Modifiers::default());
     cx.run_until_parked();
     assert!(cx.cx.update(|cx| cx.windows().is_empty()));
+
+    // The tray went away while the app was only there.
+    let mut wait = |tray: bool| {
+        hub.update(cx, |hub, _| hub.tray = tray);
+        let hub = hub.clone();
+        let task =
+            cx.cx.update(|cx| cx.spawn(async move |cx| crate::tray::stay_in_reach(hub, cx).await));
+        task.detach();
+        cx.executor().advance_clock(std::time::Duration::from_secs(11));
+        cx.run_until_parked();
+        cx.cx.update(|cx| cx.windows().len())
+    };
+    assert_eq!(wait(true), 0, "it came back in time");
+    assert_eq!(wait(false), 1);
 }
 
 /// Stands in for the player's process: what it was told, and a way to answer.

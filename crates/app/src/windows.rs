@@ -10,7 +10,7 @@ use crate::{
     pane::PaneEvent,
     panels::ShowUser,
     select::DRAG,
-    tray, ui,
+    ui,
     workspace::{TABS, Workspace},
 };
 use chat_core::settings::{MENTIONS, Tab};
@@ -60,8 +60,9 @@ fn put(options: &mut WindowOptions, corner: Point<Pixels>, near: Point<Pixels>, 
 
 /// Whether the app stays when the main window closes; `None` until the user has chosen.
 pub fn keeps_running(cx: &App) -> Option<bool> {
-    let chosen = Hub::global(cx).read(cx).settings.keep_running_in_background;
-    if tray::EXISTS { chosen } else { Some(false) }
+    let hub = Hub::global(cx).read(cx);
+    // Without a tray, nothing would bring the window back.
+    if hub.tray { hub.settings.keep_running_in_background } else { Some(false) }
 }
 
 /// Brings the main window forward, opening it if needed.

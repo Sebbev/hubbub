@@ -717,7 +717,7 @@ impl SettingsView {
             }
         });
         div()
-            .when(crate::tray::EXISTS, |d| {
+            .when(self.hub.read(cx).tray, |d| {
                 d.child(ui::setting(
                     "Keep chats running with the window closed",
                     "Mentions still notify you, and logs stay complete",

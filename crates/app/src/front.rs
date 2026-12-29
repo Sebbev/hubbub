@@ -2,7 +2,8 @@
 //! takes a token from what the user clicked. GPUI only uses the one that the app
 //! was started with.
 
-use gpui::Window;
+use crate::{hub::Hub, windows};
+use gpui::{App, Window};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::{
@@ -28,8 +29,17 @@ impl Dispatch<WlRegistry, GlobalListContents> for Nothing {
     }
 }
 
+/// Opens the main window or brings it forward. The token may be empty.
+pub fn open(token: &str, cx: &mut App) {
+    windows::open_main(cx);
+    let main = Hub::global(cx).read(cx).main_window;
+    if let Some(main) = main.filter(|_| !token.is_empty()) {
+        main.update(cx, |_, window, _| bring(window, token)).ok();
+    }
+}
+
 /// Returns `None` if this isn't Wayland, or the desktop can't do it.
-pub fn bring(window: &Window, token: &str) -> Option<()> {
+fn bring(window: &Window, token: &str) -> Option<()> {
     let display = HasDisplayHandle::display_handle(window).ok()?.as_raw();
     let surface = HasWindowHandle::window_handle(window).ok()?.as_raw();
     let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(surface)) =
