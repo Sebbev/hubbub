@@ -38,9 +38,11 @@ For a newer version, quit Hubbub, also from the tray, and do the same with the n
 Settings and logs stay, also if you remove Hubbub. The packages aren't signed.
 
 For other kinds of Linux there is a
-**[Flatpak](https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.flatpak)**, so far
-only tried on Fedora. Streamer mode can't turn on by itself in it. Or
-[build it yourself](BUILD-LINUX.md).
+**[Flatpak](https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.flatpak)**, tried on
+Fedora, Arch, openSUSE Tumbleweed and Ubuntu 26.04. On Ubuntu 24.04, use the .deb instead: the
+Flatpak has no tray icon or notifications there. Streamer mode can't turn on by itself in it.
+If Flatpak asks to add Flathub, answer yes. It gets what Hubbub needs from there.
+You can also [build Hubbub yourself](BUILD-LINUX.md).
 
     flatpak install --user ./hubbub.flatpak
 
