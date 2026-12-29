@@ -9,8 +9,9 @@
 	<nav aria-label="Main">
 		<a href="/#moderating">Moderating</a>
 		<a href="/#questions">Questions</a>
+		<a href="/twitch-chat-iphone/">iPhone</a>
 		<a href="/download/" onclick={() => track('get-it', { from: 'top' })}>Get it</a>
-		<a href={code} onclick={() => track('github', { from: 'top' })}>GitHub</a>
+		<a class="code" href={code} onclick={() => track('github', { from: 'top' })}>GitHub</a>
 	</nav>
 </header>
 
@@ -57,6 +58,10 @@
 	@media (max-width: 36rem) {
 		nav {
 			column-gap: 1rem;
+		}
+		/* Room for one line. The link is at the bottom of the page too. */
+		.code {
+			display: none;
 		}
 	}
 </style>
