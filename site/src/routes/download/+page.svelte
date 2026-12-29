@@ -1,0 +1,119 @@
+<script lang="ts">
+	import Article from '#lib/Article.svelte';
+	import Seo from '#lib/Seo.svelte';
+	import { code, downloads, iphone, linux, version } from '#lib/site.js';
+	import { track } from '#lib/track.js';
+
+	const count = (system: string) => track('download', { system, from: 'download' });
+</script>
+
+<Seo
+	title="Download Hubbub for Windows, Mac and Linux"
+	description="Download Hubbub, the free Twitch chat app, for Windows, Mac, Fedora or Ubuntu, or try the iPhone test version. What it needs and how to install it."
+/>
+
+<Article title="Download Hubbub">
+	<p>
+		Hubbub is free, and the newest version is {version}. Pick your system:
+		<a href="#windows">Windows</a>, <a href="#mac">Mac</a>, <a href="#linux">Linux</a> or
+		<a href="#iphone">iPhone</a>.
+	</p>
+	<p>
+		<a href="{code}/releases/latest" onclick={() => track('github', { from: 'download' })}>
+			See what's new in {version}
+		</a>.
+	</p>
+
+	<h2 id="windows">Windows</h2>
+	<p>
+		<a class="button" href={downloads.windows} onclick={() => count('windows')}>
+			Download for Windows
+		</a>
+	</p>
+	<p>It needs Windows 10 (version 1809) or newer, 64-bit. You don't have to be an administrator.</p>
+	<ol>
+		<li>Open <b>HubbubSetup.exe</b> when it has downloaded.</li>
+		<li>
+			Windows may warn that it doesn't know the installer, because it isn't signed yet. Choose <b>
+				More info
+			</b>, then <b>Run anyway</b>.
+		</li>
+	</ol>
+	<p>
+		When there is a new version, Hubbub tells you. Choose <b>Update</b>, and it closes, updates and
+		opens again.
+	</p>
+
+	<h2 id="mac">Mac</h2>
+	<p>
+		<a class="button" href={downloads.mac} onclick={() => count('mac')}>Download for Mac</a>
+	</p>
+	<p>
+		It needs a Mac with an Apple chip (M1 or newer) and macOS 12 or newer. It doesn't run on Intel
+		Macs.
+	</p>
+	<ol>
+		<li>Open <b>Hubbub.dmg</b> when it has downloaded.</li>
+		<li>Drag Hubbub to Applications, and open it from there.</li>
+	</ol>
+	<p>
+		Hubbub tells you when there is a new version. Download that one, quit Hubbub, drag the new one
+		to Applications and choose <b>Replace</b>.
+	</p>
+
+	<h2 id="linux">Linux</h2>
+	<p>There are downloads for Fedora and Ubuntu, on 64-bit Intel and AMD computers.</p>
+	{#each linux as { id, name, versions, file, install, note } (id)}
+		<h3>{name} {versions}</h3>
+		<p>
+			<a class="button" href={file} onclick={() => count(id)}>Download for {name}</a>
+		</p>
+		<p>Then open a terminal in the folder you downloaded it to, and run:</p>
+		<pre><code>{install}</code></pre>
+		<p>{note}</p>
+	{/each}
+	<h3>New versions, and other Linux systems</h3>
+	<p>
+		Hubbub tells you when there is a new version. Delete the old file, and download the new one from
+		this page, so it gets the same name.
+	</p>
+	<p>
+		Quit Hubbub, also from its tray icon, and then install the new version the same way. If it is
+		still running, you keep using the old one until you quit it and start it again. Your settings
+		and chat logs are kept.
+	</p>
+	<p>
+		On other Linux systems you
+		<a href="{code}#run" onclick={() => track('github', { from: 'build' })}>
+			build it from the code
+		</a>.
+	</p>
+
+	<h2 id="iphone">iPhone</h2>
+	<p>
+		<a class="button" href={iphone} onclick={() => count('iphone')}>Try it on iPhone</a>
+	</p>
+	<p>
+		This is an early test version, for iOS 26 or newer. You install it with TestFlight, Apple's own
+		app for trying apps early, and new versions come through it too.
+	</p>
+
+	<h2>Something not working?</h2>
+	<p><a href="/support/">Write to us</a>, and say which system you have.</p>
+</Article>
+
+<style>
+	b {
+		font-weight: 600;
+	}
+	pre {
+		width: fit-content;
+		max-width: 100%;
+		margin-block: 0 1.1rem;
+		padding: 0.6rem 1rem;
+		border-radius: 0.5rem;
+		background: var(--ink);
+		color: var(--cream);
+		overflow-x: auto;
+	}
+</style>

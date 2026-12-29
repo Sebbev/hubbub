@@ -20,12 +20,22 @@ Use it as just a chat, or open the stream beside it when you want to.
 - **Stream:** change title, category and chat modes, follow what happens in one list, and run
   ads, raids, shoutouts, polls and predictions. Streamer mode hides private things while OBS runs.
 
-**[Download for Windows](https://github.com/Sebbev/hubbub/releases/latest)** or
-**[for Mac](https://github.com/Sebbev/hubbub/releases/latest/download/Hubbub.dmg)** (Apple chips, M1 or newer)
+**[Download for Windows](https://github.com/Sebbev/hubbub/releases/latest)**,
+**[Mac](https://github.com/Sebbev/hubbub/releases/latest/download/Hubbub.dmg)** (Apple chips, M1 or newer),
+**[Fedora](https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.rpm)** or
+**[Ubuntu](https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.deb)**
 
 It is an early version. Windows may warn that the publisher is unknown: choose "More info", then
-"Run anyway". On a Mac with an Intel chip you build it yourself. The same goes for
-Linux: Hubbub runs on Fedora, but there is no download for it yet.
+"Run anyway". On a Mac with an Intel chip you build it yourself.
+
+On Linux, install the package from the folder it is in. There is one for Fedora 44 and 45,
+and one for Ubuntu 24.04, 26.04 and 26.10 and Debian 13:
+
+    sudo dnf install ./hubbub.rpm    # Fedora
+    sudo apt install ./hubbub.deb    # Ubuntu and Debian
+
+For a newer version, quit Hubbub, also from the tray, and do the same with the new file.
+Settings and logs stay, also if you remove Hubbub. The packages aren't signed.
 
 ## Parts
 
@@ -41,6 +51,10 @@ Linux: Hubbub runs on Fedora, but there is no download for it yet.
 On Fedora, install these once, and Rust from <https://rustup.rs>:
 
     sudo dnf install gcc dbus-devel fontconfig-devel libxkbcommon-x11-devel gtk3-devel webkit2gtk4.1-devel
+
+On Ubuntu 24.04 they are these. The last one is for the player:
+
+    sudo apt install build-essential pkg-config libdbus-1-dev libfontconfig-dev libxkbcommon-x11-dev libgtk-3-dev libwebkit2gtk-4.1-dev gstreamer1.0-libav
 
 GPUI needs Rust 1.100 or newer; `rustup update` brings an older one up to date.
 
@@ -88,6 +102,12 @@ On a Mac, this builds `target/Hubbub-<version>.dmg`, signed and approved by Appl
 says what it needs:
 
     HUBBUB_NOTARY=<profile> ./scripts/dmg-macos.sh
+
+On Fedora this builds `target/hubbub-<version>-1.x86_64.rpm`, and on Ubuntu
+`target/hubbub_<version>_amd64.deb`. The script says what it needs, and why to run it on
+an old version of either:
+
+    ./scripts/bundle-linux.sh
 
 The version is the one in `Cargo.toml`, and for macOS also in `scripts/bundle-macos.sh`.
 

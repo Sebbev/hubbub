@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ChatDemo from '#lib/ChatDemo.svelte';
 	import Seo from '#lib/Seo.svelte';
-	import { downloads, iphone, systems, version } from '#lib/site.js';
+	import { downloads, iphone, version } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
 	const asked = [
@@ -15,7 +15,7 @@
 			'MrBiscuit',
 			'#e8b24c',
 			'can I watch the stream in it too',
-			'Yes, if you want to. It plays beside your chats, with the chat on the left or the right, or in a window of its own on Windows. Sign in to the player and your Turbo and subs count.'
+			'Yes, if you want to. It plays beside your chats, with the chat on the left or the right, or in a window of its own on Windows. On Linux it always has its own window. Sign in to the player and your Turbo and subs count.'
 		],
 		[
 			'sannaplays',
@@ -48,10 +48,16 @@
 			'There is a light theme. There are also three dark ones, and you can make your own.'
 		],
 		[
+			'tux_tilda',
+			'#7c9cff',
+			'does it run on Linux?',
+			'Yes, there are downloads for Fedora and Ubuntu. On other Linux systems you have to build it from the code.'
+		],
+		[
 			'commuter_kim',
 			'#e070d8',
 			'is there a phone app?',
-			'There is an early test version for iPhone, and anyone can try it. The link is under Get Hubbub, below. There is none for Android.'
+			'There is an early test version for iPhone, and anyone can try it. The link is on the download page. There is none for Android.'
 		],
 		[
 			'TurboToast',
@@ -63,8 +69,8 @@
 </script>
 
 <Seo
-	title="Hubbub: a Twitch chat app for {systems}"
-	description="Keep many Twitch chats open side by side, catch every mention and moderate from the keyboard. A fast chat app for {systems}, with 7TV, BTTV and FFZ."
+	title="Hubbub: a Twitch chat app for Windows, Mac and Linux"
+	description="Keep many Twitch chats side by side, catch every mention and moderate from the keyboard. For Windows, Mac and Linux (Fedora and Ubuntu), with 7TV, BTTV and FFZ."
 	app
 />
 
@@ -74,65 +80,74 @@
 			<h1>All your Twitch chats, side by side</h1>
 			<div>
 				<p>
-					Hubbub is a chat app for {systems}. Open as many channels as you like and it keeps up,
-					even when everyone talks at once. Turn chat up and see.
+					Hubbub is a chat app for Windows, Mac and Linux (Fedora and Ubuntu). Open as many channels
+					as you like and it keeps up, even when everyone talks at once. Turn chat up and see.
 				</p>
 				<p>Use it as just a chat, or open the stream beside it when you want to.</p>
-				{#if downloads.windows && downloads.mac}
-					<!-- One of these shows. The script in app.html picks which. -->
-					<div class="offers">
-						<a class="button any" href="#get" onclick={() => track('get-it', { from: 'intro' })}>
-							<svg viewBox="0 0 24 24" aria-hidden="true">
-								<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
-							</svg>
-							<span>Download Hubbub <small>{version} for {systems}</small></span>
-						</a>
-						<a
-							class="button windows"
-							href={downloads.windows}
-							onclick={() => track('download', { system: 'windows', from: 'intro' })}
-						>
-							<svg viewBox="0 0 24 24" aria-hidden="true">
-								<path
-									d="M2 2h9.5v9.5H2zM12.5 2H22v9.5h-9.5zM2 12.5h9.5V22H2zM12.5 12.5H22V22h-9.5z"
-								/>
-							</svg>
-							<span>Download Hubbub <small>{version} for Windows</small></span>
-						</a>
-						<a
-							class="button mac"
-							href={downloads.mac}
-							onclick={() => track('download', { system: 'mac', from: 'intro' })}
-						>
-							<svg viewBox="0 0 24 24" aria-hidden="true">
-								<path
-									d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"
-								/>
-							</svg>
-							<span>Download Hubbub <small>{version} for Mac with Apple chip</small></span>
-						</a>
-						<a
-							class="button iphone"
-							href={iphone}
-							onclick={() => track('download', { system: 'iphone', from: 'intro' })}
-						>
-							<svg viewBox="0 0 24 24" aria-hidden="true">
-								<path
-									d="M8 1h8a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3zm-.5 4v13h9V5zM10.5 19.7V21h3v-1.3z"
-								/>
-							</svg>
-							<span>Try it on iPhone <small>Test version, needs iOS 26</small></span>
-						</a>
-					</div>
-					<p class="more">
-						<a href="#get" onclick={() => track('get-it', { from: 'more' })}>More downloads</a>
-						<a class="windows" href="#get">Windows warns you?</a>
-					</p>
-					<p class="phone">
-						Also <a href="#get" onclick={() => track('get-it', { from: 'phone' })}>on iPhone</a>, as
-						an early test.
-					</p>
-				{/if}
+				<!-- One of these shows. The script in app.html picks which. -->
+				<div class="offers">
+					<a
+						class="button any"
+						href="/download/"
+						onclick={() => track('get-it', { from: 'intro' })}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true">
+							<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
+						</svg>
+						<span>Download Hubbub <small>{version} for Windows, Mac and Linux</small></span>
+					</a>
+					<a
+						class="button windows"
+						href={downloads.windows}
+						onclick={() => track('download', { system: 'windows', from: 'intro' })}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true">
+							<path
+								d="M2 2h9.5v9.5H2zM12.5 2H22v9.5h-9.5zM2 12.5h9.5V22H2zM12.5 12.5H22V22h-9.5z"
+							/>
+						</svg>
+						<span>Download Hubbub <small>{version} for Windows</small></span>
+					</a>
+					<a
+						class="button mac"
+						href={downloads.mac}
+						onclick={() => track('download', { system: 'mac', from: 'intro' })}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true">
+							<path
+								d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"
+							/>
+						</svg>
+						<span>Download Hubbub <small>{version} for Mac with Apple chip</small></span>
+					</a>
+					<a
+						class="button linux"
+						href="/download/#linux"
+						onclick={() => track('get-it', { from: 'intro' })}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true">
+							<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
+						</svg>
+						<span>Download Hubbub <small>{version} for Fedora or Ubuntu</small></span>
+					</a>
+					<a
+						class="button iphone"
+						href={iphone}
+						onclick={() => track('download', { system: 'iphone', from: 'intro' })}
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true">
+							<path
+								d="M8 1h8a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3zm-.5 4v13h9V5zM10.5 19.7V21h3v-1.3z"
+							/>
+						</svg>
+						<span>Try it on iPhone <small>Test version, needs iOS 26</small></span>
+					</a>
+				</div>
+				<p class="more">
+					<a href="/download/" onclick={() => track('get-it', { from: 'more' })}>
+						Other systems and install help
+					</a>
+				</p>
 			</div>
 		</div>
 		<ChatDemo />
@@ -287,32 +302,24 @@
 		font-weight: 400;
 	}
 	.intro .more {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0 1.5rem;
 		margin-top: 0.3rem;
 		font-size: 1rem;
 	}
 	/* Room for a finger. */
 	.more a {
+		display: inline-block;
 		padding-block: 0.65rem;
-	}
-	.intro .phone {
-		margin-top: 0.3rem;
-		font-size: 1rem;
-	}
-	/* The button already says it there. */
-	:global([data-system='iphone']) .phone {
-		display: none;
 	}
 	.windows,
 	.mac,
+	.linux,
 	.iphone,
 	:global([data-system]) .any {
 		visibility: hidden;
 	}
 	:global([data-system='windows']) .windows,
 	:global([data-system='mac']) .mac,
+	:global([data-system='linux']) .linux,
 	:global([data-system='iphone']) .iphone {
 		visibility: visible;
 	}

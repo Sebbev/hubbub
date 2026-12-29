@@ -1,77 +1,21 @@
 <script lang="ts">
+	import { page } from '$app/state';
 	import logo from '#lib/assets/favicon.svg';
-	import { code, downloads, iphone, pages } from '#lib/site.js';
+	import { code, pages } from '#lib/site.js';
 	import { track } from '#lib/track.js';
-
-	const out = downloads.windows || downloads.mac || downloads.linux;
 </script>
 
 <div class="field">
-	<footer id="get">
-		<img src={logo} alt="" width="150" height="150" />
-		<div>
-			{#if out}
+	<footer>
+		{#if page.route.id !== '/download'}
+			<img src={logo} alt="" width="150" height="150" />
+			<div>
 				<h2>Get Hubbub</h2>
-				<div class="downloads">
-					{#if downloads.windows}
-						<div>
-							<a
-								class="button"
-								href={downloads.windows}
-								onclick={() => track('download', { system: 'windows' })}
-							>
-								Download for Windows
-							</a>
-							<p>For Windows 10 (version 1809) or newer, 64-bit.</p>
-							<p>
-								Windows may warn that it doesn't know the installer. Choose More info, then Run
-								anyway.
-							</p>
-						</div>
-					{/if}
-					{#if downloads.mac}
-						<div>
-							<a
-								class="button"
-								href={downloads.mac}
-								onclick={() => track('download', { system: 'mac' })}
-							>
-								Download for Mac
-							</a>
-							<p>For Macs with an Apple chip (M1 or newer) and macOS 12 or newer.</p>
-							<p>It doesn't run on Intel Macs.</p>
-						</div>
-					{/if}
-					{#if downloads.linux}
-						<div>
-							<a
-								class="button"
-								href={downloads.linux}
-								onclick={() => track('download', { system: 'linux' })}
-							>
-								Download for Linux
-							</a>
-						</div>
-					{/if}
-					<div>
-						<a class="button" href={iphone} onclick={() => track('download', { system: 'iphone' })}>
-							Try it on iPhone
-						</a>
-						<p>An early test version, for iOS 26 or newer.</p>
-						<p>You install it with TestFlight, Apple's own app for trying apps early.</p>
-					</div>
-				</div>
-				{#if !downloads.linux}
-					<p>Linux will probably follow at some point.</p>
-				{/if}
-			{:else}
-				<h2>Almost ready</h2>
-				<p>
-					Hubbub isn't out yet. The downloads for Windows and Mac will be right here. Linux will
-					probably follow at some point.
-				</p>
-			{/if}
-		</div>
+				<a class="button" href="/download/" onclick={() => track('get-it', { from: 'bottom' })}>
+					Download Hubbub
+				</a>
+			</div>
+		{/if}
 		<nav aria-label="More pages">
 			{#each pages.slice(1) as { path, name } (path)}
 				<a href={path}>{name}</a>
@@ -103,21 +47,6 @@
 
 	footer h2 {
 		margin-bottom: 1rem;
-	}
-
-	.downloads {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 24rem));
-		gap: 1.8rem 3rem;
-		margin-bottom: 1.8rem;
-	}
-
-	.downloads .button {
-		margin-bottom: 0.9rem;
-	}
-
-	.downloads p + p {
-		margin-top: 0.4rem;
 	}
 
 	.small {

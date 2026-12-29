@@ -13,28 +13,42 @@ export const code = 'https://github.com/Sebbev/hubbub';
 export const support = 'support@hubbub.chat';
 
 /** The newest release. A workflow changes this when one is published, so keep it on one line. */
-export const version = '0.6.0';
+export const version = '0.6.1';
 
-/** Put the address of each installer here once it is published. These always give the newest. */
-export const downloads: {
-	windows: string | null;
-	mac: string | null;
-	linux: string | null;
-} = {
+/** The installers in the newest release, whichever that is. */
+export const downloads = {
 	windows: 'https://github.com/Sebbev/hubbub/releases/latest/download/HubbubSetup.exe',
-	mac: 'https://github.com/Sebbev/hubbub/releases/latest/download/Hubbub.dmg',
-	linux: null
+	mac: 'https://github.com/Sebbev/hubbub/releases/latest/download/Hubbub.dmg'
 };
+
+/** The Linux systems with a download, the versions it was tested on, how to install it, and
+ * what to know when it does. */
+export const linux = [
+	{
+		id: 'fedora',
+		name: 'Fedora',
+		versions: '44 and 45',
+		file: 'https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.rpm',
+		install: 'sudo dnf install ./hubbub.rpm',
+		note: 'It says "skipped OpenPGP checks", because the package isn\'t signed. It installs anyway.'
+	},
+	{
+		id: 'ubuntu',
+		name: 'Ubuntu',
+		versions: '24.04, 26.04 and 26.10',
+		file: 'https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.deb',
+		install: 'sudo apt install ./hubbub.deb',
+		note: 'It lists the other packages it needs, and asks before it installs. This also works on Debian 13.'
+	}
+];
 
 /** Where anyone can join the test of the iPhone app. */
 export const iphone = 'https://testflight.apple.com/join/F5eeq5XJ';
 
-/** What it can be downloaded for, as the texts put it. */
-export const systems = downloads.mac ? 'Windows and Mac' : 'Windows';
-
 /** Every page, for the sitemap and the links at the bottom. */
 export const pages = [
 	{ path: '/', name: 'Hubbub' },
+	{ path: '/download/', name: 'Download' },
 	{ path: '/multiple-twitch-chats/', name: 'Several Twitch chats at once' },
 	{ path: '/twitch-mention-notifications/', name: 'Mention notifications' },
 	{ path: '/twitch-chat-logs/', name: 'Finding old messages' },

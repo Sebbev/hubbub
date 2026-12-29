@@ -15,8 +15,8 @@
 		Twitch directly.
 	</p>
 	<p>
-		The next two parts are about Hubbub for Windows and Mac. The iPhone test version differs in some
-		ways, and has <a href="#iphone">a part of its own</a>.
+		The next two parts are about Hubbub for Windows, Mac and Linux. The iPhone test version differs
+		in some ways, and has <a href="#iphone">a part of its own</a>.
 	</p>
 
 	<h2>What stays on your computer</h2>

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { code, downloads, listed, origin, version } from '#lib/site.js';
+	import { code, downloads, linux, listed, origin, version } from '#lib/site.js';
 
 	type Props = { title: string; description: string; app?: boolean };
 	let { title, description, app = false }: Props = $props();
@@ -16,12 +16,12 @@
 				name: 'Hubbub',
 				description,
 				applicationCategory: 'CommunicationApplication',
-				operatingSystem: downloads.mac ? 'Windows, macOS' : 'Windows',
+				operatingSystem: 'Windows, macOS, Fedora Linux, Ubuntu',
 				softwareVersion: version,
 				url,
 				image: `${origin}/og.png`,
 				sameAs: code,
-				downloadUrl: [downloads.windows, downloads.mac].filter(Boolean)
+				downloadUrl: [downloads.windows, downloads.mac, ...linux.map(({ file }) => file)]
 			}
 		]
 	});
