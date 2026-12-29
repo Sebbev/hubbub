@@ -1,0 +1,12 @@
+# The file's name and StartupWMClass are APP_ID in crates/core/src/lib.rs. They tie
+# windows and notifications to this launcher.
+[Desktop Entry]
+Type=Application
+Name=Hubbub
+Comment=Chat on Twitch
+Exec=hubbub
+Icon=hubbub
+Categories=Network;Chat;
+Keywords=Twitch;stream;
+StartupNotify=true
+StartupWMClass=hubbub
