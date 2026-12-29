@@ -70,7 +70,7 @@
 		</p>
 		<p>Then open a terminal in the folder you downloaded it to, and run:</p>
 		<pre><code>{install}</code></pre>
-		{#if note}<p>{note}</p>{/if}
+		<p>{note}</p>
 	{/each}
 	<h3>New versions, and other Linux systems</h3>
 	<p>

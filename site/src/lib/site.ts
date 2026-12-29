@@ -35,10 +35,10 @@ export const linux = [
 	{
 		id: 'ubuntu',
 		name: 'Ubuntu',
-		versions: '24.04 and newer',
+		versions: '24.04, 26.04 and 26.10',
 		file: 'https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.deb',
 		install: 'sudo apt install ./hubbub.deb',
-		note: ''
+		note: 'It lists the other packages it needs, and asks before it installs. This also works on Debian 13.'
 	}
 ];
 
