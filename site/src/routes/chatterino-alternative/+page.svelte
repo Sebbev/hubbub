@@ -1,7 +1,6 @@
 <script lang="ts">
 	import Article from '#lib/Article.svelte';
 	import Seo from '#lib/Seo.svelte';
-	import { downloads, systems } from '#lib/site.js';
 
 	// The other columns come from each app's own site, help and list of changes. Check them when
 	// this changes.
@@ -9,7 +8,7 @@
 	const rows = [
 		[
 			'Runs on',
-			downloads.mac ? `${systems} with an Apple chip` : systems,
+			'Windows, Mac with an Apple chip, and Fedora Linux',
 			'Windows, Mac, Linux and FreeBSD',
 			'Windows, Mac and Linux, with Java'
 		],
@@ -30,7 +29,7 @@
 		['List of live channels', 'Yes, everyone you follow, with pictures', 'Yes', 'Yes'],
 		[
 			'Watch the stream in the app',
-			'Yes, beside the chats',
+			'Yes, beside the chats. On Fedora, in its own window',
 			'Opens your browser or another player',
 			'Opens your browser or another player'
 		],
@@ -92,7 +91,7 @@
 
 	<h2>Pick Chatterino if</h2>
 	<ul>
-		<li>you're on {downloads.mac ? 'Linux' : 'a Mac or Linux'},</li>
+		<li>you use another Linux than Fedora, or a Mac with an Intel chip,</li>
 		<li>you want plugins, or detailed rules for which messages to show,</li>
 		<li>
 			you want to adjust nearly everything, down to the moderating buttons beside each message,
@@ -106,11 +105,7 @@
 	<h2>Pick Chatty if</h2>
 	<ul>
 		<li>you want detailed rules for what to highlight,</li>
-		<li>
-			you moderate and want to pick messages with the keyboard on {downloads.mac
-				? 'Linux'
-				: 'a Mac or Linux'}.
-		</li>
+		<li>you moderate and want to pick messages with the keyboard on another Linux than Fedora.</li>
 	</ul>
 
 	<h2>Pick Hubbub if</h2>

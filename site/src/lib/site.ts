@@ -19,18 +19,24 @@ export const version = '0.6.0';
 export const downloads: {
 	windows: string | null;
 	mac: string | null;
-	linux: string | null;
+	fedora: string | null;
 } = {
 	windows: 'https://github.com/Sebbev/hubbub/releases/latest/download/HubbubSetup.exe',
 	mac: 'https://github.com/Sebbev/hubbub/releases/latest/download/Hubbub.dmg',
-	linux: null
+	fedora: 'https://github.com/Sebbev/hubbub/releases/latest/download/hubbub.rpm'
 };
+
+/** The versions of Fedora it was tested on. */
+export const fedoraVersions = '44 and 45';
+
+/** How to install the Fedora download, from the folder it is in. */
+export const fedoraInstall = 'sudo dnf install ./hubbub.rpm';
 
 /** Where anyone can join the test of the iPhone app. */
 export const iphone = 'https://testflight.apple.com/join/F5eeq5XJ';
 
 /** What it can be downloaded for, as the texts put it. */
-export const systems = downloads.mac ? 'Windows and Mac' : 'Windows';
+export const systems = 'Windows, Mac and Fedora Linux';
 
 /** Every page, for the sitemap and the links at the bottom. */
 export const pages = [

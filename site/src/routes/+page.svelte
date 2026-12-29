@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ChatDemo from '#lib/ChatDemo.svelte';
 	import Seo from '#lib/Seo.svelte';
-	import { downloads, iphone, systems, version } from '#lib/site.js';
+	import { downloads, fedoraVersions, iphone, systems, version } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
 	const asked = [
@@ -15,7 +15,7 @@
 			'MrBiscuit',
 			'#e8b24c',
 			'can I watch the stream in it too',
-			'Yes, if you want to. It plays beside your chats, with the chat on the left or the right, or in a window of its own on Windows. Sign in to the player and your Turbo and subs count.'
+			'Yes, if you want to. It plays beside your chats, with the chat on the left or the right, or in a window of its own on Windows. On Fedora it always has its own window. Sign in to the player and your Turbo and subs count.'
 		],
 		[
 			'sannaplays',
@@ -48,6 +48,12 @@
 			'There is a light theme. There are also three dark ones, and you can make your own.'
 		],
 		[
+			'tux_tilda',
+			'#7c9cff',
+			'does it run on Linux?',
+			'On Fedora, yes, and there is a download for it. On other Linux systems you have to build it from the code.'
+		],
+		[
 			'commuter_kim',
 			'#e070d8',
 			'is there a phone app?',
@@ -64,7 +70,7 @@
 
 <Seo
 	title="Hubbub: a Twitch chat app for {systems}"
-	description="Keep many Twitch chats open side by side, catch every mention and moderate from the keyboard. A fast chat app for {systems}, with 7TV, BTTV and FFZ."
+	description="Keep many Twitch chats side by side, catch every mention and moderate from the keyboard. A chat app for {systems}, with 7TV, BTTV and FFZ."
 	app
 />
 
@@ -78,14 +84,14 @@
 					even when everyone talks at once. Turn chat up and see.
 				</p>
 				<p>Use it as just a chat, or open the stream beside it when you want to.</p>
-				{#if downloads.windows && downloads.mac}
+				{#if downloads.windows && downloads.mac && downloads.fedora}
 					<!-- One of these shows. The script in app.html picks which. -->
 					<div class="offers">
 						<a class="button any" href="#get" onclick={() => track('get-it', { from: 'intro' })}>
 							<svg viewBox="0 0 24 24" aria-hidden="true">
 								<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
 							</svg>
-							<span>Download Hubbub <small>{version} for {systems}</small></span>
+							<span>Download Hubbub <small>{version} for Windows, Mac and Fedora</small></span>
 						</a>
 						<a
 							class="button windows"
@@ -112,6 +118,16 @@
 							<span>Download Hubbub <small>{version} for Mac with Apple chip</small></span>
 						</a>
 						<a
+							class="button fedora"
+							href={downloads.fedora}
+							onclick={() => track('download', { system: 'fedora', from: 'intro' })}
+						>
+							<svg viewBox="0 0 24 24" aria-hidden="true">
+								<path d="M10.5 2h3v9.2l3.4-3.4L19 9.9l-7 7-7-7 2.1-2.1 3.4 3.4zM3 19h18v3H3z" />
+							</svg>
+							<span>Download Hubbub <small>{version} for Fedora {fedoraVersions}</small></span>
+						</a>
+						<a
 							class="button iphone"
 							href={iphone}
 							onclick={() => track('download', { system: 'iphone', from: 'intro' })}
@@ -126,7 +142,10 @@
 					</div>
 					<p class="more">
 						<a href="#get" onclick={() => track('get-it', { from: 'more' })}>More downloads</a>
-						<a class="windows" href="#get">Windows warns you?</a>
+						<span class="help">
+							<a class="windows" href="#get">Windows warns you?</a>
+							<a class="fedora" href="#get">How to install it</a>
+						</span>
 					</p>
 					<p class="phone">
 						Also <a href="#get" onclick={() => track('get-it', { from: 'phone' })}>on iPhone</a>, as
@@ -293,6 +312,13 @@
 		margin-top: 0.3rem;
 		font-size: 1rem;
 	}
+	.help {
+		display: grid;
+		justify-items: start;
+	}
+	.help a {
+		grid-area: 1 / 1;
+	}
 	/* Room for a finger. */
 	.more a {
 		padding-block: 0.65rem;
@@ -307,12 +333,14 @@
 	}
 	.windows,
 	.mac,
+	.fedora,
 	.iphone,
 	:global([data-system]) .any {
 		visibility: hidden;
 	}
 	:global([data-system='windows']) .windows,
 	:global([data-system='mac']) .mac,
+	:global([data-system='fedora']) .fedora,
 	:global([data-system='iphone']) .iphone {
 		visibility: visible;
 	}

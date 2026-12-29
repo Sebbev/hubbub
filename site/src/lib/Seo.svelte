@@ -16,12 +16,12 @@
 				name: 'Hubbub',
 				description,
 				applicationCategory: 'CommunicationApplication',
-				operatingSystem: downloads.mac ? 'Windows, macOS' : 'Windows',
+				operatingSystem: 'Windows, macOS, Fedora Linux',
 				softwareVersion: version,
 				url,
 				image: `${origin}/og.png`,
 				sameAs: code,
-				downloadUrl: [downloads.windows, downloads.mac].filter(Boolean)
+				downloadUrl: [downloads.windows, downloads.mac, downloads.fedora].filter(Boolean)
 			}
 		]
 	});

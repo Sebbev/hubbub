@@ -91,7 +91,9 @@
 	<div class="table">
 		<table>
 			<thead>
-				<tr><th scope="col">Action</th><th scope="col">Windows</th><th scope="col">Mac</th></tr>
+				<tr>
+					<th scope="col">Action</th><th scope="col">Windows and Fedora</th><th scope="col">Mac</th>
+				</tr>
 			</thead>
 			<tbody>
 				{#each anywhere as [what, windows, mac] (what)}

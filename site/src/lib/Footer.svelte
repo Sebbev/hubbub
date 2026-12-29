@@ -1,9 +1,9 @@
 <script lang="ts">
 	import logo from '#lib/assets/favicon.svg';
-	import { code, downloads, iphone, pages } from '#lib/site.js';
+	import { code, downloads, fedoraInstall, fedoraVersions, iphone, pages } from '#lib/site.js';
 	import { track } from '#lib/track.js';
 
-	const out = downloads.windows || downloads.mac || downloads.linux;
+	const out = downloads.windows || downloads.mac || downloads.fedora;
 </script>
 
 <div class="field">
@@ -42,15 +42,21 @@
 							<p>It doesn't run on Intel Macs.</p>
 						</div>
 					{/if}
-					{#if downloads.linux}
+					{#if downloads.fedora}
 						<div>
 							<a
 								class="button"
-								href={downloads.linux}
-								onclick={() => track('download', { system: 'linux' })}
+								href={downloads.fedora}
+								onclick={() => track('download', { system: 'fedora' })}
 							>
-								Download for Linux
+								Download for Fedora
 							</a>
+							<p>For Fedora {fedoraVersions}, on 64-bit Intel and AMD computers.</p>
+							<p>
+								Open a terminal in the folder you downloaded it to, and run
+								<code>{fedoraInstall}</code>
+							</p>
+							<p>Hubbub tells you when there is a new version. Install that one the same way.</p>
 						</div>
 					{/if}
 					<div>
@@ -61,15 +67,15 @@
 						<p>You install it with TestFlight, Apple's own app for trying apps early.</p>
 					</div>
 				</div>
-				{#if !downloads.linux}
-					<p>Linux will probably follow at some point.</p>
-				{/if}
+				<p>
+					On other Linux systems you
+					<a href="{code}#run" onclick={() => track('github', { from: 'build' })}>
+						build it from the code
+					</a>.
+				</p>
 			{:else}
 				<h2>Almost ready</h2>
-				<p>
-					Hubbub isn't out yet. The downloads for Windows and Mac will be right here. Linux will
-					probably follow at some point.
-				</p>
+				<p>Hubbub isn't out yet. The downloads will be right here.</p>
 			{/if}
 		</div>
 		<nav aria-label="More pages">
@@ -118,6 +124,19 @@
 
 	.downloads p + p {
 		margin-top: 0.4rem;
+	}
+
+	code {
+		display: block;
+		width: fit-content;
+		max-width: 100%;
+		margin-top: 0.4rem;
+		padding: 0.35rem 0.7rem;
+		border-radius: 0.4rem;
+		background: var(--ink);
+		color: var(--cream);
+		font-size: 0.92rem;
+		overflow-wrap: anywhere;
 	}
 
 	.small {
