@@ -79,7 +79,7 @@
 
 <Seo
 	title="Hubbub: a Twitch chat app for Windows, Mac and Linux"
-	description="Keep many Twitch chats side by side, catch every mention and moderate from the keyboard. For Windows, Mac and Linux (Fedora and Ubuntu), with 7TV, BTTV and FFZ."
+	description="Keep many Twitch chats side by side, catch every mention and moderate from the keyboard. For Windows, Mac and Linux, with 7TV, BTTV and FFZ."
 	app
 />
 
@@ -89,9 +89,8 @@
 			<h1>Twitch chat that keeps up</h1>
 			<div>
 				<p>
-					Hubbub is a chat app for Windows, Mac and Linux (Fedora and Ubuntu). Keep many channels
-					side by side, catch every mention and moderate from the keyboard, even when everyone talks
-					at once.
+					Hubbub is a chat app for Windows, Mac and Linux. Keep many channels side by side, catch
+					every mention and moderate from the keyboard, even when everyone talks at once.
 				</p>
 				<p>Use it as just a chat, or open the stream beside it when you want to.</p>
 				<!-- One of these shows. The script in app.html picks which. -->

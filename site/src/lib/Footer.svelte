@@ -7,7 +7,7 @@
 	const systems = [
 		{ id: 'windows', name: 'Windows', needs: '10 or newer' },
 		{ id: 'mac', name: 'Mac', needs: 'with an Apple chip' },
-		{ id: 'linux', name: 'Linux', needs: 'Fedora and Ubuntu' },
+		{ id: 'linux', name: 'Linux', needs: 'Fedora, Ubuntu and others' },
 		{ id: 'iphone', name: 'iPhone', needs: 'early test version' }
 	];
 </script>

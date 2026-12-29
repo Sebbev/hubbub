@@ -16,7 +16,7 @@
 				name: 'Hubbub',
 				description,
 				applicationCategory: 'CommunicationApplication',
-				operatingSystem: 'Windows, macOS, Fedora Linux, Ubuntu',
+				operatingSystem: 'Windows, macOS, Linux',
 				softwareVersion: version,
 				url,
 				image: `${origin}/og.png`,

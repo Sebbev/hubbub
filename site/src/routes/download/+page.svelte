@@ -9,7 +9,7 @@
 
 <Seo
 	title="Download Hubbub for Windows, Mac and Linux"
-	description="Download Hubbub, the free Twitch chat app, for Windows, Mac, Fedora or Ubuntu, or try the iPhone test version. What it needs and how to install it."
+	description="Download Hubbub, the free Twitch chat app, for Windows, Mac or Linux, or try the iPhone test version. What it needs and how to install it."
 />
 
 <Article title="Download Hubbub">

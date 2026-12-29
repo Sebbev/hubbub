@@ -8,7 +8,7 @@
 	const rows = [
 		[
 			'Runs on',
-			'Windows, Mac with an Apple chip, Fedora and Ubuntu',
+			'Windows, Mac with an Apple chip, and Linux',
 			'Windows, Mac, Linux and FreeBSD',
 			'Windows, Mac and Linux, with Java'
 		],
@@ -35,7 +35,7 @@
 		],
 		[
 			'Hides private things while you stream',
-			'Yes, by itself when OBS runs',
+			'Yes, by itself when OBS runs. In the Flatpak for Linux, you turn it on',
 			'Yes, by itself when OBS runs',
 			none
 		],
@@ -91,7 +91,7 @@
 
 	<h2>Pick Chatterino if</h2>
 	<ul>
-		<li>you use another Linux than Fedora or Ubuntu, or a Mac with an Intel chip,</li>
+		<li>you use FreeBSD, Linux on an ARM computer, or a Mac with an Intel chip,</li>
 		<li>you want plugins, or detailed rules for which messages to show,</li>
 		<li>
 			you want to adjust nearly everything, down to the moderating buttons beside each message,
@@ -103,13 +103,7 @@
 	</ul>
 
 	<h2>Pick Chatty if</h2>
-	<ul>
-		<li>you want detailed rules for what to highlight,</li>
-		<li>
-			you moderate and want to pick messages with the keyboard on another Linux than Fedora or
-			Ubuntu.
-		</li>
-	</ul>
+	<p>You want detailed rules for what to highlight.</p>
 
 	<h2>Pick Hubbub if</h2>
 	<ul>

@@ -18,7 +18,9 @@
 	<p>These make it easier to find out why:</p>
 	<ul>
 		<li>What you did, what happened, and what you expected instead.</li>
-		<li>Which version of Hubbub you have, and on what: Windows, Mac, Fedora, Ubuntu or iPhone.</li>
+		<li>
+			Which version of Hubbub you have, and on what: Windows, Mac, Linux (which one) or iPhone.
+		</li>
 		<li>A picture of it, if it can be seen.</li>
 	</ul>
 	<p>We never need your Twitch password or any codes, so please don't send them.</p>
